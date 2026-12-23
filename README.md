@@ -14,6 +14,10 @@ Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://g
 
 启动检查和「关于 → 检查软件更新」查询本仓库的 GitHub Releases。安装需要用户确认，下载完整便携包并核对 SHA-256。可在程序目录创建空文件 `disable-startup-check.txt` 关闭启动检查，仍能手动检查。更新需要可写目录。首次独立版为 v1.0.0，上游版本号不用于比较。
 
+## v1.0.4 控制栏显示修复
+
+经典和工作台布局的播放器改为顶部对齐，底部单独保留完整一行 EQ，避免波形面板遮挡低切、高切和复位按钮。
+
 ## v1.0.3 反放和试听 EQ
 
 播放控制栏新增 REV（结果列表或波形聚焦时按 R）、低切和高切。低切默认 80 Hz，高切默认 12 kHz，初始均关闭，斜率 12 dB/oct。切换反放会从另一端重新播放。拖出本地波形选区时会应用效果，原文件保持不变。
@@ -35,9 +39,10 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 ## 源码与许可
 
-[完整对应源码](OKSoundVault-v1.0.3-source.zip) · [相对上游的改动](OKSoundVault-v1.0.3.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
+[完整对应源码](OKSoundVault-v1.0.4-source.zip) · [相对上游的改动](OKSoundVault-v1.0.4.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
 
 完整源码基于上游提交 bccd317b8807af1466bb3b2df02fa4080c2e5d7e，已包含补丁。修改内容包括桌面品牌、主题、监听增益、FX、REAPER 脚本和独立更新通道。源代码包内上游文档描述原项目，定制版使用本页说明。
+
 
 
 
