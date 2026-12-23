@@ -69,7 +69,7 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 ## 源码与许可
 
-[完整对应源码](OKSoundVault-v1.0.8-source.zip) · [相对上游的改动](OKSoundVault-v1.0.8.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
+[完整对应源码](OKSoundVault-v1.0.9-source.zip) · [相对上游的改动](OKSoundVault-v1.0.9.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
 
 完整源码基于上游提交 bccd317b8807af1466bb3b2df02fa4080c2e5d7e，已包含补丁。修改内容包括桌面品牌、主题、监听增益、FX、REAPER 脚本和独立更新通道。源代码包内上游文档描述原项目，定制版使用本页说明。
 
@@ -81,4 +81,14 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 
 
+
+## v1.0.9 · Auto Foley 测试功能
+
+在「试听」菜单选择视频打点。可选中单条脚步 WAV 让软件从文件开头对齐每个候选落脚点，也可只生成标记。请使用已剪掉前导静音的单步素材。可在同一菜单取消或打开工程目录。
+
+本机分析单个主要人物，每秒最多分析 30 帧。优先使用完整、清楚、连续的全身镜头。多人、遮挡、切镜、远景或非人形动画可能漏点、错分左右脚或误触发。请在 REAPER 复核时间。本版未自动识别衣料、盔甲、道具等其他拟音。
+
+每次输出独立的 Foley.rpp 与 Footsteps.csv 到 %LOCALAPPDATA%\AudioLibEdits\AutoFoley。工程引用视频和 WAV 原路径，视频轨音量默认为零。移动工程前请在 REAPER 另存并复制媒体。自动打开使用默认安装路径的 REAPER x64，如未找到请自行打开 RPP。
+
+依赖系统 ONNX Runtime、Shutter Encoder 默认目录或程序同目录下的 ffmpeg.exe 与 ffprobe.exe。内置 MoveNet SinglePose Lightning，模型来源 https://huggingface.co/Xenova/movenet-singlepose-lightning 。
 
