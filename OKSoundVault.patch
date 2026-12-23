@@ -1,0 +1,1250 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 0957390..ff5d232 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -608,7 +608,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "audiolib-desktop"
+-version = "1.7.10"
++version = "1.0.0"
+ dependencies = [
+  "anyhow",
+  "audiolib-ai",
+diff --git a/app/audiolib-desktop/Cargo.toml b/app/audiolib-desktop/Cargo.toml
+index ec7e643..6f98066 100644
+--- a/app/audiolib-desktop/Cargo.toml
++++ b/app/audiolib-desktop/Cargo.toml
+@@ -1,13 +1,13 @@
+ [package]
+ name = "audiolib-desktop"
+-version.workspace = true
++version = "1.0.0"
+ edition.workspace = true
+ rust-version.workspace = true
+ license.workspace = true
+ build = "build.rs"
+ 
+ [[bin]]
+-name = "AudioLibExplorer"
++name = "OKSoundVault"
+ path = "src/main.rs"
+ 
+ [features]
+@@ -47,7 +47,7 @@ rusqlite.workspace = true
+ # Icon wiring for a future native macOS bundle; Windows uses build.rs.
+ # This metadata does not imply that the desktop has been validated on macOS.
+ [package.metadata.bundle]
+-name = "AudioLib Explorer"
++name = "OKSoundVault"
+ identifier = "io.github.freedragonlancer.audiolib-explorer"
+ icon = ["../../resources/icons/AudioLibExplorer.icns"]
+ category = "Music"
+diff --git a/app/audiolib-desktop/build.rs b/app/audiolib-desktop/build.rs
+index b4b026c..41e4c7f 100644
+--- a/app/audiolib-desktop/build.rs
++++ b/app/audiolib-desktop/build.rs
+@@ -38,9 +38,9 @@ fn main() {
+         winresource::WindowsResource::new()
+             .set_icon("../../resources/icons/AudioLibExplorer.ico")
+             .set_manifest_file("app.manifest")
+-            .set("ProductName", "AudioLib Explorer")
+-            .set("FileDescription", "AudioLib Explorer sound library")
+-            .set("OriginalFilename", "AudioLibExplorer.exe")
++            .set("ProductName", "OKSoundVault")
++            .set("FileDescription", "OKSoundVault sound library")
++            .set("OriginalFilename", "OKSoundVault.exe")
+             .compile()
+             .expect("compile Windows application icon and manifest");
+     }
+diff --git a/app/audiolib-desktop/src/controller.rs b/app/audiolib-desktop/src/controller.rs
+index 827ce52..d482155 100644
+--- a/app/audiolib-desktop/src/controller.rs
++++ b/app/audiolib-desktop/src/controller.rs
+@@ -1,3 +1,4 @@
++// SoundVault custom changes 2026-12-23 (v1.7.10 base).
+ // app/audiolib-desktop/src/controller.rs
+ //! Desktop presentation: owned provider DTOs, bounded workers and event-loop publication.
+ use std::collections::{HashMap, HashSet, VecDeque};
+@@ -1635,6 +1636,7 @@ impl Controller {
+         self.bind_search_v2_ux(ui);
+         self.bind_server_release(ui);
+         self.bind_wave_selection(ui);
++        self.bind_studio(ui);
+         let c = self.clone();
+         ui.on_exit_requested(move || {
+             if let Some(ui) = c.ui.upgrade() {
+@@ -3954,9 +3956,9 @@ impl Controller {
+         &self,
+         volume: f32,
+     ) -> audiolib_core::Result<audiolib_audio::CommandCompletion> {
+-        if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
++        if !volume.is_finite() || !(0.0..=3.981_072).contains(&volume) {
+             return Err(audiolib_core::Error::Validation(
+-                "Volume must be 0..=1".into(),
++                "Volume must be 0..=3.981072 (+12 dB)".into(),
+             ));
+         }
+         let mut playback = self.playback.lock().unwrap();
+@@ -9309,10 +9311,10 @@ impl Controller {
+                 }
+             }
+             Some("volume") => match value["volume"].as_f64() {
+-                Some(volume) if volume.is_finite() && (0.0..=1.0).contains(&volume) => {
++                Some(volume) if volume.is_finite() && (0.0..=3.981_072).contains(&volume) => {
+                     AudioCommand::SetVolume(volume as f32)
+                 }
+-                _ => return audiolib_core::failure("volume must be 0..=1"),
++                _ => return audiolib_core::failure("volume must be 0..=3.981072 (+12 dB)"),
+             },
+             _ => return audiolib_core::failure("Unknown playback command"),
+         };
+diff --git a/app/audiolib-desktop/src/diagnostics.rs b/app/audiolib-desktop/src/diagnostics.rs
+index b8f9a43..7d2f19a 100644
+--- a/app/audiolib-desktop/src/diagnostics.rs
++++ b/app/audiolib-desktop/src/diagnostics.rs
+@@ -295,7 +295,7 @@ fn make_report(title: &str, steps: &str, events: &VecDeque<Value>, dropped: u64)
+         .collect::<Vec<_>>()
+         .join("\n");
+     format!(
+-        "## Problem\n{title}\n\n## Reproduction / expected / actual\n{steps}\n\n## Diagnostics\nAudioLib Explorer {} · {} / {} · ASIO build: {}\nRetained diagnostic events: {} (limit {}); dropped queue events: {dropped}\nSearch text, paths, names, Metadata, server URLs, device identity and credentials are excluded. User-written description above is included as entered.\nCapture is sampled every 250ms; short transitions may be absent.\n\n```jsonl\n{event_log}\n```\n",
++        "## Problem\n{title}\n\n## Reproduction / expected / actual\n{steps}\n\n## Diagnostics\nOKSoundVault {} · {} / {} · ASIO build: {}\nRetained diagnostic events: {} (limit {}); dropped queue events: {dropped}\nSearch text, paths, names, Metadata, server URLs, device identity and credentials are excluded. User-written description above is included as entered.\nCapture is sampled every 250ms; short transitions may be absent.\n\n```jsonl\n{event_log}\n```\n",
+         env!("CARGO_PKG_VERSION"),
+         std::env::consts::OS,
+         std::env::consts::ARCH,
+@@ -320,7 +320,7 @@ fn encode(value: &str) -> String {
+ 
+ fn issue_url(title: &str, report: &str) -> String {
+     let title = if title.trim().is_empty() {
+-        "AudioLib Explorer bug report"
++        "OKSoundVault bug report"
+     } else {
+         title
+     };
+@@ -332,7 +332,7 @@ fn issue_url(title: &str, report: &str) -> String {
+         format!(
+             "{prefix}{}",
+             encode(&format!(
+-                "AudioLib Explorer {}\n\nPlease paste the full diagnostic report copied by the application here before submitting.\n",
++                "OKSoundVault {}\n\nPlease paste the full diagnostic report copied by the application here before submitting.\n",
+                 env!("CARGO_PKG_VERSION")
+             ))
+         )
+diff --git a/app/audiolib-desktop/src/main.rs b/app/audiolib-desktop/src/main.rs
+index 176db01..434b645 100644
+--- a/app/audiolib-desktop/src/main.rs
++++ b/app/audiolib-desktop/src/main.rs
+@@ -94,7 +94,7 @@ impl DesktopInstanceGuard {
+         match file.try_lock() {
+             Ok(()) => Ok(Self { _file: file }),
+             Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+-                "AudioLib Explorer is already running for this user data directory: {}. Close the existing window before starting another instance.",
++                "OKSoundVault is already running for this user data directory: {}. Close the existing window before starting another instance.",
+                 directory.display()
+             ),
+             Err(std::fs::TryLockError::Error(error)) => {
+@@ -109,7 +109,7 @@ fn main() {
+         .skip(1)
+         .any(|argument| argument == "--version" || argument == "-V")
+     {
+-        println!("AudioLibExplorer {}", env!("CARGO_PKG_VERSION"));
++        println!("OKSoundVault {}", env!("CARGO_PKG_VERSION"));
+         return;
+     }
+     if let Err(error) = run() {
+@@ -119,7 +119,7 @@ fn main() {
+ }
+ 
+ fn report_fatal_error(error: &anyhow::Error) {
+-    let message = format!("AudioLib Explorer: {error:#}");
++    let message = format!("OKSoundVault: {error:#}");
+     eprintln!("{message}");
+     // Explicit GUI diagnostics own an isolated report/log path. An invalid
+     // diagnostic invocation must not append to normal user state or open a modal.
+diff --git a/app/audiolib-desktop/src/search_v2_ux.rs b/app/audiolib-desktop/src/search_v2_ux.rs
+index 19b5884..39575c2 100644
+--- a/app/audiolib-desktop/src/search_v2_ux.rs
++++ b/app/audiolib-desktop/src/search_v2_ux.rs
+@@ -473,7 +473,7 @@ impl Controller {
+                 ui.set_lu_body(lu::failed_text(backup.as_deref(), chinese).into());
+                 ui.set_lu_diagnostics(
+                     format!(
+-                        "AudioLib Explorer {}\nLocal path-index preparation failed\n{error}",
++                        "OKSoundVault {}\nLocal path-index preparation failed\n{error}",
+                         env!("CARGO_PKG_VERSION")
+                     )
+                     .into(),
+diff --git a/app/audiolib-desktop/src/studio_tools.rs b/app/audiolib-desktop/src/studio_tools.rs
+new file mode 100644
+index 0000000..9c45e83
+--- /dev/null
++++ b/app/audiolib-desktop/src/studio_tools.rs
+@@ -0,0 +1,105 @@
++use super::*;
++use audiolib_audio::studio::{self,Fx,FX};
++use std::sync::atomic::AtomicU64;
++static JOB:AtomicU64=AtomicU64::new(0);
++fn send(fx:Fx,a:f64,b:f64,reaper:bool)->Result<String,String>{
++ let base=std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA unavailable")?).join("AudioLibEdits");
++ std::fs::create_dir_all(&base).map_err(|e|e.to_string())?;
++ let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
++ let out=base.join(format!("ALE-{stamp}.wav"));
++ let live=||base.join("online").metadata().and_then(|m|m.modified()).ok().and_then(|t|t.elapsed().ok()).is_some_and(|d|d.as_secs()<4);
++ if reaper&&!live(){return Err("请在 REAPER 运行 OKSoundVault-Replace.lua 并选中一个音频 Item".into())}
++ studio::print_wav(fx,a,b,&out)?;
++ if reaper {
++ if !live(){return Err("REAPER 连接已断开，已保留 WAV".into())}
++ let tmp=base.join(format!("{stamp}.tmp"));
++ std::fs::write(&tmp,format!("{stamp}")).map_err(|e|e.to_string())?;
++ std::fs::hard_link(&tmp,base.join("request")).map_err(|e|e.to_string())?;
++ let _=std::fs::remove_file(tmp);
++ for _ in 0..50 {std::thread::sleep(std::time::Duration::from_millis(100));let ack=base.join(format!("{stamp}.ack"));if let Ok(msg)=std::fs::read_to_string(&ack){if !msg.is_empty(){let _=std::fs::remove_file(ack);return Ok(msg)}}}
++ let _=std::fs::remove_file(base.join("request"));return Err("REAPER 未确认，请检查工程".into())
++ }
++ Ok(format!("已保存  {}",out.display()))
++}
++impl Controller{
++ pub(in crate::controller) fn bind_studio(self:&Arc<Self>,ui:&AppWindow){
++ let c=self.clone();
++ let mut_id=std::cell::Cell::new(-1i64);
++ ui.on_studio_tool(move |op|{
++ let Some(ui)=c.ui.upgrade() else{return};
++ if op==98{studio::ACTIVE.store(false,Ordering::Relaxed);return}
++ let state=c.slice.lock().unwrap();
++ let src=state.source.clone();
++ let selection=state.selection.as_ref().map(|s|s.range);
++ drop(state);
++ if op==99{
++ studio::ACTIVE.store(true,Ordering::Relaxed);
++ let status=c.audio.status();
++ let levels=if status.state==PlaybackState::Playing{studio::spectrum(status.device_sample_rate)}else{vec![0.;60]};
++ ui.set_fx_bands(slint::ModelRc::new(slint::VecModel::from(levels)));
++ }
++ let id=src.as_ref().map_or(-1,|s|s.file.id);
++ if mut_id.replace(id)!=id{
++ JOB.fetch_add(1,Ordering::Relaxed);
++ *FX.lock().unwrap()=None;
++ ui.set_fx_meter("原始信号   /   点击分析查看响度与峰值".into());
++ ui.set_fx_note("选择片段或处理整条本地素材".into());
++ ui.set_fx_rev(false);ui.set_fx_fade(false);ui.set_fx_match(false);
++ }
++ if op==99{return}
++ let job=JOB.fetch_add(1,Ordering::Relaxed)+1;
++ if op==1{
++ let rows=c.records.lock().unwrap();let list=rows.iter().enumerate().filter(|(_,x)|!x.missing&&x.id!=id).map(|(i,_)|i).collect::<Vec<_>>();drop(rows);
++ if list.is_empty(){ui.set_fx_note("本页没有其他可播放素材".into());return}
++ let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() as usize;
++ c.select(list[seed%list.len()] as i32,true);return
++ }
++ let Some(s)=src.filter(|s|!s.remote&&ui.get_waveform_ready())else{ui.set_fx_note("请先加载本地音频波形".into());return};
++ let path=std::path::PathBuf::from(&s.file.file_path);
++ let mut fx=FX.lock().unwrap().clone().filter(|v|v.path==path).unwrap_or(Fx{path,..Default::default()});
++ let (a,b)=selection.map(|r|(r.start_seconds(),r.end_seconds())).unwrap_or((0.,s.file.duration));
++ let duration=s.file.duration;
++ let matched=ui.get_fx_match();
++ if op==2{fx.reverse=!fx.reverse}
++ if op==5{fx.fade=!fx.fade}
++ if op==10{fx=Fx{path:fx.path,..Default::default()}}
++ if op==7&&matched{fx.db=0.;}
++ let analyze=matches!(op,3|4|6)||(op==7&&!matched);
++ ui.set_fx_note(if analyze{"正在分析原始信号…"}else{"正在处理…"}.into());
++ let ctrl=c.clone();
++ std::thread::spawn(move ||{
++ let mut range=(a,b);let mut meter=None;
++ let result=(||->Result<String,String>{
++ if op==8||op==9{return send(fx.clone(),a,b,op==9)}
++ if analyze{
++ let report=if op==4{studio::scan(&fx.path,0.,duration)}else{studio::scan(&fx.path,a,b)}?;
++ meter=Some(report.text);
++ if op==3{range=(report.first,report.last)}
++ if op==4{
++ let hits=report.hits;if hits.is_empty(){return Err("未检测到明显瞬态".into())}
++ let i=if selection.is_some(){hits.iter().position(|v|*v>a+0.001).unwrap_or(0)}else{0};
++ range=(hits[i],hits.get(i+1).copied().unwrap_or(report.last).max(hits[i]+0.01).min(duration));
++ }
++ if op==7{fx.db=report.gain}
++ if op==6{return Ok(format!("原始音频  {:.3} – {:.3} s    /    频谱为实时监听信号",a,b))}
++ }
++ Ok(format!("{:.3} – {:.3} s    /    增益 {:+.1} dB    /    导出 WAV 保留 FX",range.0,range.1,fx.db))
++ })();
++ post(ctrl.ui.clone(),move|ui|{
++ if JOB.load(Ordering::Relaxed)!=job||ctrl.slice.lock().unwrap().source.as_ref().map(|s|s.file.id)!=Some(id){return}
++ if let Some(m)=meter{ui.set_fx_meter(m.into())}
++ match result{
++ Err(e)=>ui.set_fx_note(e.into()),
++ Ok(msg)=>{
++ ui.set_fx_note(msg.into());
++ if matches!(op,6|8|9){return}
++ ui.set_fx_rev(fx.reverse);ui.set_fx_fade(fx.fade);ui.set_fx_match(if op==7{!matched}else{matched&&op!=10});
++ *FX.lock().unwrap()=Some(fx);
++ ctrl.commit_wave_selection(range.0,range.1);
++ }
++ }
++ });
++ });
++ });
++ }
++}
+diff --git a/app/audiolib-desktop/src/theme.rs b/app/audiolib-desktop/src/theme.rs
+index 988daca..53a9f52 100644
+--- a/app/audiolib-desktop/src/theme.rs
++++ b/app/audiolib-desktop/src/theme.rs
+@@ -1,3 +1,4 @@
++// SoundVault custom changes 2026-12-23 (v1.7.10 base).
+ // app/audiolib-desktop/src/theme.rs
+ //! Appearance themes and font sizes. Built-in definitions live in core so settings
+ //! validation, bilingual names and presentation selection share one registry.
+@@ -136,30 +137,30 @@ pub(crate) const STUDIO_PALETTE: Palette = Palette {
+ 
+ /// Cool graphite layers and mist-silver actions, with the original player layout.
+ pub(crate) const DEFAULT_V2_PALETTE: Palette = Palette {
+-    bg: 0xff20_2327,
+-    panel: 0xff29_2d31,
+-    raised: 0xff34_393e,
++    bg: 0xff1b_1d21,
++    panel: 0xff24_272c,
++    raised: 0xff31_353c,
+     hover: 0xff41_474d,
+     border: 0xff45_4e56,
+     strong_border: 0xff81_8b94,
+-    ink: 0xffe5_e7e9,
++    ink: 0xffe7_eaef,
+     dim: 0xffbe_c5cc,
+     muted: 0xffab_b5bf,
+-    accent: 0xffb2_bdc5,
+-    accent_hover: 0xffd0_d8de,
+-    mint: 0xffb2_c8bc,
+-    apricot: 0xffd6_c39f,
++    accent: 0xff70_cbc7,
++    accent_hover: 0xffa4_e5dc,
++    mint: 0xff8d_a7c9,
++    apricot: 0xffff_e195,
+     coral: 0xffd8_acaa,
+     on_accent: 0xff22_2a30,
+-    selected: 0xff3d_4851,
++    selected: 0xff2f_464e,
+     checked: 0xff48_5660,
+     alternate: 0xff2c_3136,
+-    warning: 0xffd6_c39f,
++    warning: 0xffff_e195,
+     trough: 0xff1b_1e22,
+     segment: 0xff47_525c,
+     danger: 0xffd8_acaa,
+     danger_surface: 0xff3c_2d30,
+-    player: 0xff24_282d,
++    player: 0xff18_1a1e,
+     player_border: 0xff52_5e68,
+     tooltip: 0xff18_1b1f,
+     overlay: 0xa800_0000,
+@@ -257,30 +258,30 @@ const AMBER_PALETTE: Palette = Palette {
+ 
+ /// Built-in default with layered graphite surfaces and amber controls.
+ pub(crate) const DEFAULT_PALETTE: Palette = Palette {
+-    bg: 0xff15_1618,
+-    panel: 0xff1e_2022,
+-    raised: 0xff28_2a2d,
++    bg: 0xff1b_1d21,
++    panel: 0xff24_272c,
++    raised: 0xff31_353c,
+     hover: 0xff34_363a,
+     border: 0xff34_373b,
+     strong_border: 0xff84_8580,
+-    ink: 0xfff3_f1ec,
++    ink: 0xffe7_eaef,
+     dim: 0xffc5_c2ba,
+     muted: 0xffa8_a69f,
+-    accent: 0xfff0_b959,
+-    accent_hover: 0xffff_d384,
+-    mint: 0xff98_d4ae,
+-    apricot: 0xffe8_c88e,
++    accent: 0xff70_cbc7,
++    accent_hover: 0xffa4_e5dc,
++    mint: 0xff8d_a7c9,
++    apricot: 0xffff_e195,
+     coral: 0xffee_a094,
+     on_accent: 0xff20_170a,
+-    selected: 0xff36_2d1e,
++    selected: 0xff2f_464e,
+     checked: 0xff31_3336,
+     alternate: 0xff23_2528,
+-    warning: 0xffff_cf86,
++    warning: 0xffff_e195,
+     trough: 0xff12_1315,
+     segment: 0xff3d_4044,
+     danger: 0xfff4_a69e,
+     danger_surface: 0xff3e_2624,
+-    player: 0xff1a_1c1e,
++    player: 0xff18_1a1e,
+     player_border: 0xff41_4448,
+     tooltip: 0xff12_1315,
+     overlay: 0xb400_0000,
+diff --git a/app/audiolib-desktop/src/ui_tests.rs b/app/audiolib-desktop/src/ui_tests.rs
+index 1bbce58..45ed74e 100644
+--- a/app/audiolib-desktop/src/ui_tests.rs
++++ b/app/audiolib-desktop/src/ui_tests.rs
+@@ -3523,7 +3523,7 @@ fn menu_bar_playback_view_and_help_preserve_selection_and_modal_guards() {
+     assert!(ui.get_help_visible());
+     close_menu(&ui);
+     ui.set_help_visible(false);
+-    click_menu_item(&ui, "Help", "About AudioLib Explorer");
++    click_menu_item(&ui, "Help", "About OKSoundVault");
+     assert!(ui.get_about_visible());
+     ui.hide().unwrap();
+ }
+diff --git a/app/audiolib-desktop/src/updates.rs b/app/audiolib-desktop/src/updates.rs
+index 57aaf1a..b6b520e 100644
+--- a/app/audiolib-desktop/src/updates.rs
++++ b/app/audiolib-desktop/src/updates.rs
+@@ -145,6 +145,7 @@ impl DesktopUpdates {
+         let install_state = state.clone();
+         let install_stopped = stopped.clone();
+         let startup_client = client.clone();
++        let startup_enabled = !directory.join("disable-startup-check.txt").exists();
+         ui.on_update_install_requested(move || {
+             let Some(ui) = weak.upgrade() else { return };
+             if ui.get_closing() || ui.get_library_busy() {
+@@ -226,7 +227,9 @@ impl DesktopUpdates {
+                 });
+             });
+         });
+-        check(ui, startup_client, state.clone(), stopped.clone());
++        if startup_enabled {
++            check(ui, startup_client, state.clone(), stopped.clone());
++        }
+         Some(Self { state, stopped })
+     }
+ 
+diff --git a/app/audiolib-desktop/src/waveform_selection.rs b/app/audiolib-desktop/src/waveform_selection.rs
+index 803c409..851facd 100644
+--- a/app/audiolib-desktop/src/waveform_selection.rs
++++ b/app/audiolib-desktop/src/waveform_selection.rs
+@@ -1,5 +1,7 @@
+ // app/audiolib-desktop/src/waveform_selection.rs
+ //! Source-bound Waveform ranges, ordered audition and durable native drag exports.
++#[path = "studio_tools.rs"]
++mod studio_tools;
+ use super::status_feedback::AudioActivity;
+ use super::*;
+ use audiolib_core::AudioFrameRange;
+diff --git a/app/audiolib-desktop/src/waveform_view.rs b/app/audiolib-desktop/src/waveform_view.rs
+index 421f171..22155f8 100644
+--- a/app/audiolib-desktop/src/waveform_view.rs
++++ b/app/audiolib-desktop/src/waveform_view.rs
+@@ -1,3 +1,4 @@
++// SoundVault custom changes 2026-12-23 (v1.7.10 base).
+ // app/audiolib-desktop/src/waveform_view.rs
+ //! Waveform viewport and pixel rendering, independent of transport processing.
+ use audiolib_audio::{SPECTRAL_PEAK_BASE, WaveformData, spectral_color};
+@@ -478,14 +479,14 @@ pub(crate) fn db_from_gain(gain: f32) -> f32 {
+     if gain <= 0.001 {
+         -60.0
+     } else {
+-        (20.0 * gain.log10()).clamp(-60.0, 0.0)
++        (20.0 * gain.log10()).clamp(-60.0, 12.0)
+     }
+ }
+ pub(crate) fn gain_from_db(db: f32) -> f32 {
+     if db <= -60.0 {
+         0.0
+     } else {
+-        10.0_f32.powf(db.clamp(-60.0, 0.0) / 20.0)
++        10.0_f32.powf(db.clamp(-60.0, 12.0) / 20.0)
+     }
+ }
+ 
+@@ -703,6 +704,9 @@ mod tests {
+         assert!((gain_from_db(-12.1) - 0.2483).abs() < 0.0001);
+         assert!((db_from_gain(0.5) + 6.0206).abs() < 0.001);
+         assert_eq!(gain_from_db(-60.0), 0.0);
++        assert_eq!(gain_from_db(0.0), 1.0);
++        assert!((gain_from_db(12.0) - 3.981_072).abs() < 0.00001);
++        assert!((db_from_gain(gain_from_db(6.0)) - 6.0).abs() < 0.001);
+     }
+     #[test]
+     fn noise_stays_black_through_opacity_and_display_gain_on_visible_background() {
+diff --git a/app/audiolib-desktop/ui/app-window.slint b/app/audiolib-desktop/ui/app-window.slint
+index 9dfd56e..a46630a 100644
+--- a/app/audiolib-desktop/ui/app-window.slint
++++ b/app/audiolib-desktop/ui/app-window.slint
+@@ -1,10 +1,11 @@
++// SoundVault 2026-12-23: linked monitoring fader alongside page controls.
+ // app/audiolib-desktop/ui/app-window.slint
+ import { TextEdit, ComboBox, ListView, ScrollView, Palette, SpinBox } from "std-widgets.slint";
+ 
+ import { Theme, ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox } from "theme.slint";
+ 
+ import { FolderBreadcrumbs, CrumbRow } from "folder-breadcrumbs.slint";
+-import { AuditionPanel, PeakSettings, RulerTick } from "audition-panel.slint";
++import { AuditionPanel, PeakSettings, RulerTick, VolumeSlider } from "audition-panel.slint";
+ import { AppearanceEditor, ThemePreview } from "appearance-editor.slint";
+ import {
+     SettingsAction,
+@@ -1696,6 +1697,17 @@ component DesignThemePanel inherits VerticalLayout {
+     if !root.show-tasks: Rectangle { min-height: 0px; preferred-height: 0px; vertical-stretch: 1; }
+ }
+ 
++component FxKey inherits Rectangle {
++    in property <string> caption;
++    in property <bool> lit;
++    callback clicked();
++    horizontal-stretch: 1;
++    border-radius: 5px;
++    background: touch.pressed ? #d5bf86 : root.lit ? #83cfc4 : touch.has-hover ? #404751 : #30343b;
++    Text {text: root.caption; color: root.lit || touch.pressed ? #171a1e : #edf0f4; font-size: 13px; horizontal-alignment: center; vertical-alignment: center;}
++    touch := TouchArea {clicked => {root.clicked();}}
++}
++
+ export component AppWindow inherits Window {
+     private property <length> application-footer-height: max(20px * Theme.ui-scale, Theme.font(10) + 6px * Theme.ui-scale);
+     private property <bool> preparing-remote-slice: root.remote-mode && root.wave-selection-active && root.wave-selection-preparing;
+@@ -1959,7 +1971,7 @@ export component AppWindow inherits Window {
+     in-out property <int> ai-timeout <=> ai-panel.timeout;
+     in-out property <[string]> ai-models <=> ai-panel.models;
+     in-out property <string> ai-usage <=> ai-panel.usage;
+-    title: "AudioLib Explorer";
++    title: "OKSoundVault";
+     icon: @image-url("../../../resources/icons/AudioLibExplorer.png");
+     // Window geometry intentionally stays unscaled: it is the OS window size in logical
+     // pixels, and Theme.ui-scale only enlarges the content laid out inside it.
+@@ -4177,7 +4189,7 @@ export component AppWindow inherits Window {
+             MenuItem { title: root.chinese ? "打开日志目录" : "Open log folder"; enabled: root.menu-ready; activated => { root.debug-action-requested(2); } }
+             MenuItem { title: root.chinese ? "诊断模式（记录详细日志）" : "Diagnostic mode (verbose logs)"; enabled: root.menu-ready && !root.debug-busy; checkable: true; checked: root.debug-enabled; activated => { root.debug-mode-requested(!root.debug-enabled); } }
+             MenuSeparator { }
+-            MenuItem { title: root.chinese ? "关于 AudioLib Explorer" : "About AudioLib Explorer"; enabled: root.menu-ready; activated => { root.about-visible = true; } }
++            MenuItem { title: root.chinese ? "关于 OKSoundVault" : "About OKSoundVault"; enabled: root.menu-ready; activated => { root.about-visible = true; } }
+         }
+     }
+     forward-focus: shortcuts;
+@@ -4905,6 +4917,22 @@ main-scroll := ScrollView {
+                                 Action { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-previous && !root.searching; icon: @image-url("icons/chevron-left.svg"); action-label: root.chinese ? "上一页搜索结果" : "Previous results page"; clicked => { root.page-requested(-1); } }
+                                 Label { text-module: 2; width: 72px * Theme.ui-scale; text: root.page-label; horizontal-alignment: center; }
+                                 Action { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-next && !root.searching; icon: @image-url("icons/chevron-right.svg"); action-label: root.chinese ? "下一页搜索结果" : "Next results page"; clicked => { root.page-requested(1); } }
++                                FxKey { width: 48px; height: 26px; y: (parent.height - self.height) / 2; caption: "FX"; lit: root.fx-visible; clicked => {root.fx-visible = !root.fx-visible; if (!root.fx-visible) {root.studio-tool(98);} } }
++                                if root.width > 1360px * Theme.ui-scale: VolumeSlider {
++                                    width: 144px * Theme.ui-scale;
++                                    y: (parent.height - self.height) / 2;
++                                    label: root.chinese ? "试听音量" : "Monitor gain";
++                                    value <=> root.volume-db;
++                                    changed(v) => { root.volume-db-requested(v); }
++                                }
++                                if root.width > 1360px * Theme.ui-scale: Text {
++                                    width: 74px * Theme.ui-scale;
++                                    vertical-alignment: center;
++                                    horizontal-alignment: center;
++                                    font-size: Theme.font(11);
++                                    color: Theme.apricot;
++                                    text: root.volume-label;
++                                }
+                             }
+                         }
+                     }
+@@ -5855,6 +5883,22 @@ main-scroll := ScrollView {
+                                 if true: StudioAction { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-previous && !root.searching; label: "‹"; action-label: root.chinese ? "上一页搜索结果" : "Previous results page"; clicked => { root.page-requested(-1); } }
+                                 if true: Label { text-module: 2; width: 72px * Theme.ui-scale; text: root.page-label; horizontal-alignment: center; }
+                                 if true: StudioAction { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-next && !root.searching; label: "›"; action-label: root.chinese ? "下一页搜索结果" : "Next results page"; clicked => { root.page-requested(1); } }
++                                FxKey { width: 48px; height: 26px; y: (parent.height - self.height) / 2; caption: "FX"; lit: root.fx-visible; clicked => {root.fx-visible = !root.fx-visible; if (!root.fx-visible) {root.studio-tool(98);} } }
++                                if root.width > 1360px * Theme.ui-scale: VolumeSlider {
++                                    width: 144px * Theme.ui-scale;
++                                    y: (parent.height - self.height) / 2;
++                                    label: root.chinese ? "试听音量" : "Monitor gain";
++                                    value <=> root.volume-db;
++                                    changed(v) => { root.volume-db-requested(v); }
++                                }
++                                if root.width > 1360px * Theme.ui-scale: Text {
++                                    width: 74px * Theme.ui-scale;
++                                    vertical-alignment: center;
++                                    horizontal-alignment: center;
++                                    font-size: Theme.font(11);
++                                    color: Theme.apricot;
++                                    text: root.volume-label;
++                                }
+                             }
+                         }
+                     }
+@@ -7557,7 +7601,7 @@ main-scroll := ScrollView {
+                         }
+                         VerticalLayout {
+                             horizontal-stretch: 1; alignment: center; spacing: 3px * Theme.ui-scale;
+-                            Text { text: "AudioLib Explorer"; color: Theme.text(5, 0, Theme.ink); font-size: Theme.font(24); font-weight: 600; }
++                            Text { text: "OKSoundVault"; color: Theme.text(5, 0, Theme.ink); font-size: Theme.font(24); font-weight: 600; }
+                             Label { text-module: 5; text: root.chinese ? "合作开发者" : "Developers"; }
+                             Text {
+                                 text: "@Cooper Zhu · @jaminlin-01";
+@@ -9439,4 +9483,52 @@ main-scroll := ScrollView {
+         }
+     }
+     }
++    in-out property <bool> fx-visible: false;
++    in property <string> fx-meter: "选择素材后点击「分析」";
++    in property <string> fx-note: "本地素材  ·  未框选时使用整条";
++    in property <[float]> fx-bands;
++    in property <bool> fx-rev;
++    in property <bool> fx-fade;
++    in property <bool> fx-match;
++    callback studio-tool(int);
++    if root.fx-visible: Rectangle {
++        z: 99; x: (parent.width - self.width) / 2; y: 78px;
++        width: min(660px, parent.width - 16px); height: 302px;
++        background: #1c1e22; border-radius: 10px; border-width: 1px; border-color: #49505a;
++        TouchArea {}
++        Timer { interval: 75ms; running: root.fx-visible; triggered => {root.studio-tool(99);} }
++        VerticalLayout {
++            padding: 14px; spacing: 6px;
++            HorizontalLayout {
++                height: 26px;
++                Text {text: "AUDITION   /   试听工作台"; color: #87d8cf; font-size: 15px; font-weight: 700;vertical-alignment: center;}
++                FxKey {width: 68px; caption: "关闭 ×"; clicked => {root.fx-visible = false; root.studio-tool(98);}}
++            }
++            Text {height: 46px; text: root.fx-meter; color: #ffe096; font-size: 14px; horizontal-alignment: center;vertical-alignment: center;}
++            Rectangle {
++                background: #141619; border-radius: 4px;
++                for level[i] in root.fx-bands: Rectangle {
++                    width: parent.width / 60 - 2px; x: i * parent.width / 60 + 1px;
++                    height: max(1px, level * parent.height); y: parent.height - self.height;
++                    background: level > 0.78 ? #ffe096 : #72bcb8;
++                }
++            }
++            Text {height: 15px; text: "20 Hz                 100                 500                 2k                 10k       20k";horizontal-alignment: center;color: #a2abb6; font-size: 11px;}
++            HorizontalLayout {height: 30px;spacing: 5px;
++                FxKey {caption: "随机试听";clicked => {root.studio-tool(1);}}
++                FxKey {caption: "反放";lit: root.fx-rev;clicked => {root.studio-tool(2);}}
++                FxKey {caption: "去首尾静音";clicked => {root.studio-tool(3);}}
++                FxKey {caption: "下一瞬态";clicked => {root.studio-tool(4);}}
++                FxKey {caption: "淡化 5 ms";lit: root.fx-fade;clicked => {root.studio-tool(5);}}
++            }
++            HorizontalLayout {height: 30px;spacing: 5px;
++                FxKey {caption: "分析";clicked => {root.studio-tool(6);}}
++                FxKey {caption: "匹配 −18 LUFS";lit: root.fx-match;clicked => {root.studio-tool(7);}}
++                FxKey {caption: "导出 WAV";clicked => {root.studio-tool(8);}}
++                FxKey {caption: "替换 REAPER";clicked => {root.studio-tool(9);}}
++                FxKey {caption: "复位";clicked => {root.studio-tool(10);}}
++            }
++            Text {height: 22px; text: root.fx-note; color: #ccd3dc; font-size: 12px;horizontal-alignment: center;overflow: elide;vertical-alignment: center;}
++        }
++    }
+ }
+diff --git a/app/audiolib-desktop/ui/audition-panel.slint b/app/audiolib-desktop/ui/audition-panel.slint
+index bc218c2..9f2f1de 100644
+--- a/app/audiolib-desktop/ui/audition-panel.slint
++++ b/app/audiolib-desktop/ui/audition-panel.slint
+@@ -1,3 +1,4 @@
++// SoundVault custom changes 2026-12-23 (v1.7.10 base).
+ // app/audiolib-desktop/ui/audition-panel.slint
+ import { ComboBox } from "std-widgets.slint";
+ import { Theme, ThemedSlider as Slider } from "theme.slint";
+@@ -492,9 +493,9 @@ component TransformPair inherits Rectangle {
+ }
+ 
+ 
+-component VolumeSlider inherits Rectangle {
++export component VolumeSlider inherits Rectangle {
+     in property <float> minimum: -60;
+-    in property <float> maximum: 0;
++    in property <float> maximum: 12;
+     in property <float> reset-value: 0;
+     in property <bool> enabled: true;
+     in property <string> label;
+@@ -512,7 +513,7 @@ component VolumeSlider inherits Rectangle {
+     forward-focus: focus;
+     property <length> inset: 8px * Theme.ui-scale;
+     property <length> span: max(1px, root.width - 2 * root.inset);
+-    property <float> fraction: clamp((root.value - root.minimum) / max(0.001, root.maximum - root.minimum), 0, 1);
++    property <float> fraction: clamp(0.5 + root.value / (root.value < 0 ? 120 : 24), 0, 1);
+     property <bool> emphasized: root.enabled && (touch.has-hover || touch.pressed || focus.has-focus);
+     function set(v: float) {
+         let next = clamp(Math.round(v * 10) / 10, root.minimum, root.maximum);
+@@ -521,7 +522,7 @@ component VolumeSlider inherits Rectangle {
+             root.changed(next);
+         }
+     }
+-    function set-from(x: length) { root.set(root.minimum + clamp((x - root.inset) / root.span, 0, 1) * (root.maximum - root.minimum)); }
++    function set-from(x: length) { let t = clamp((x - root.inset) / root.span, 0, 1) - 0.5; root.set((t > -0.012 && t < 0.012) ? 0 : t * (t < 0 ? 120 : 24)); }
+     Rectangle {
+         x: root.inset; width: root.span; y: (parent.height - self.height) / 2;
+         height: (root.emphasized ? 5px : 4px) * Theme.ui-scale; border-radius: self.height / 2;
+@@ -562,7 +563,7 @@ component VolumeSlider inherits Rectangle {
+             if event.text == Key.RightArrow || event.text == Key.UpArrow { root.set(root.value + stepv); return accept; }
+             if event.text == Key.PageDown { root.set(root.value - 6); return accept; }
+             if event.text == Key.PageUp { root.set(root.value + 6); return accept; }
+-            if event.text == Key.Home { root.set(root.minimum); return accept; }
++            if event.text == Key.Home { root.set(root.reset-value); return accept; }
+             if event.text == Key.End { root.set(root.maximum); return accept; }
+             reject
+         }
+@@ -1501,8 +1502,8 @@ component ClassicAuditionPanel inherits Rectangle {
+             ClassicTool { icon: @image-url("icons/reset.svg"); label: root.chinese ? "重置变调与速度" : "Reset Pitch / Rate"; hint: root.chinese ? "恢复 0 音分与 1× 速度" : "Restore 0 cents and 1× speed"; clicked => { root.pitch-text = "0.00"; root.rate-text = "1.00"; root.transform(root.pitch-text, root.rate-text, root.mono, root.repeat); } }
+             Rectangle { width: 1px; background: Theme.player-border; }
+             Caption { text: root.chinese ? "音量" : "Volume"; }
+-            volume-control := Slider { input-label: root.chinese ? "音量" : "Volume"; min-width: 76px * Theme.ui-scale; max-width: 160px * Theme.ui-scale; horizontal-stretch: 1; minimum: -60; maximum: 0; step: 0.1; value <=> root.volume-db; changed => { root.volume(self.value); } }
+-            Caption { width: Theme.font(11) * 4.2; text: root.volume-label; horizontal-alignment: left; }
++            volume-control := VolumeSlider { label: root.chinese ? "音量" : "Volume"; min-width: 76px * Theme.ui-scale; max-width: 160px * Theme.ui-scale; horizontal-stretch: 1; value <=> root.volume-db; changed(v) => { root.volume(v); } }
++            Caption { width: Theme.font(11) * 4.2; text: root.volume-label; horizontal-alignment: center; color: Theme.apricot; }
+             MonitorModeButton {
+                 height: max(24px * Theme.ui-scale, Theme.font(11) + 6px * Theme.ui-scale); y: (parent.height - self.height) / 2;
+                 chinese: root.chinese; mono: root.mono; stereo-pair: root.stereo-pair;
+@@ -1931,7 +1932,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
+                     label: root.chinese ? "音量" : "Volume"; value <=> root.volume-db;
+                     changed(value) => { root.volume(value); }
+                 }
+-                Caption { width: Theme.font(10) * 4.2; text: root.volume-label; font-size: Theme.font(10); }
++                Caption { width: Theme.font(10) * 4.2; text: root.volume-label; font-size: Theme.font(10); horizontal-alignment: center; color: Theme.apricot; }
+             }
+             HorizontalLayout { width: parent.width; height: 24px * Theme.ui-scale; y: min(parent.height - self.height, transform-controls.y + transform-controls.height + 2px * Theme.ui-scale); spacing: 3px * Theme.ui-scale;
+                 LocateSoundButton {
+diff --git a/crates/audiolib-audio/examples/studio-smoke.rs b/crates/audiolib-audio/examples/studio-smoke.rs
+new file mode 100644
+index 0000000..2384664
+--- /dev/null
++++ b/crates/audiolib-audio/examples/studio-smoke.rs
+@@ -0,0 +1,50 @@
++//! Exercise the real decoder, analysis and processed export on a stereo PCM fixture.
++use audiolib_audio::studio::{Fx, print_wav, scan};
++
++fn main() {
++    let dir = std::env::temp_dir().join(format!("ale-qa-{}", std::process::id()));
++    std::fs::create_dir(&dir).unwrap();
++    let path = dir.join("source.wav");
++    let out = dir.join("print.wav");
++    let mut wav = b"RIFF".to_vec();
++    wav.extend(960036u32.to_le_bytes());
++    wav.extend(b"WAVEfmt ");
++    wav.extend(16u32.to_le_bytes());
++    wav.extend([1, 0, 2, 0]);
++    wav.extend(48000u32.to_le_bytes());
++    wav.extend(192000u32.to_le_bytes());
++    wav.extend([4, 0, 16, 0]);
++    wav.extend(b"data");
++    wav.extend(960000u32.to_le_bytes());
++    for i in 0..240000 {
++        let s = if (24000..216000).contains(&i) {
++            (3276. * (std::f64::consts::TAU * i as f64 / 48.).sin()) as i16
++        } else { 0 };
++        wav.extend(s.to_le_bytes());
++        wav.extend((s / 2).to_le_bytes());
++    }
++    std::fs::write(&path, &wav).unwrap();
++    let r = scan(&path, 0., 5.).unwrap();
++    println!("{}  {:?}  {:+.2} dB", r.text, r.hits, r.gain);
++    assert_eq!(r.hits.len(), 1);
++    assert!((r.first-0.49).abs()<0.001 && (r.last-4.53).abs()<0.001);
++    let fx = Fx { path: path.clone(), reverse: true, fade: true, db: r.gain };
++    print_wav(fx, 0.5, 2., &out).unwrap();
++    let v = std::fs::read(&out).unwrap();
++    assert_eq!(v.len(), 44+72000*8);
++    for i in 0..72000usize {
++        for j in 0..2 {
++            let o = 44+8*i+4*j;
++            let p = 44+4*(95999-i)+2*j;
++            let source = i16::from_le_bytes(wav[p..p+2].try_into().unwrap()) as f32 / 32768.;
++            let actual = f32::from_le_bytes(v[o..o+4].try_into().unwrap());
++            let k = i.min(71999-i).min(240) as f32 / 240.;
++            assert!((actual-source*10f32.powf(r.gain/20.)*k).abs()<0.00001);
++        }
++    }
++    println!("{}", scan(&out, 0., 1.5).unwrap().text);
++    std::fs::remove_file(path).unwrap();
++    std::fs::remove_file(out).unwrap();
++    std::fs::remove_dir(dir).unwrap();
++    println!("PASS 144000 samples");
++}
+diff --git a/crates/audiolib-audio/src/decoder.rs b/crates/audiolib-audio/src/decoder.rs
+index a9cdbdb..d4cb5a8 100644
+--- a/crates/audiolib-audio/src/decoder.rs
++++ b/crates/audiolib-audio/src/decoder.rs
+@@ -28,6 +28,8 @@ use symphonia::core::{
+ };
+ 
+ pub(crate) struct Decoder {
++    pub(crate) path: std::path::PathBuf,
++    pub(crate) process: Option<crate::studio::Process>,
+     pub info: WavInfo,
+     source: Source,
+     frame: u64,
+@@ -133,7 +135,7 @@ impl Decoder {
+     /// (0 = unbuffered). Decoded samples are identical either way.
+     pub fn open_with_read_buffer(path: &Path, read_buffer: usize) -> Result<Self> {
+         let info = read_info(path)?;
+-        Self::open_prepared(info, source_buffer(path), || open_bytes(path, read_buffer))
++        Self::open_prepared(info, source_buffer(path), || open_bytes(path, read_buffer)).map(|mut d|{d.path=path.into();d})
+     }
+ 
+     /// Decode only the consumed, already authorized local file; never consult the
+@@ -337,6 +339,7 @@ impl Decoder {
+             source,
+             frame: 0,
+             buffer: probe,
++            path: Default::default(), process: None,
+         })
+     }
+ 
+@@ -484,6 +487,15 @@ impl Decoder {
+     }
+ 
+     /// Decode at most a bounded number of interleaved frames; never used in an output callback.
++    pub(crate) fn processed(&mut self, frames:usize)->Result<Vec<f32>>{
++        let Some(mut fx)=self.process.take() else{return self.read(frames)};
++        let count=(frames as u64).min(fx.end.saturating_sub(fx.cursor));
++        if fx.fx.reverse && count>0 {self.seek(fx.start+fx.end-fx.cursor-count)?;}
++        let mut samples=self.read(count as usize)?;
++        fx.apply(&mut samples,self.info.metadata.channels as usize);
++        self.process=Some(fx);
++        Ok(samples)
++    }
+     pub fn read(&mut self, frames: usize) -> Result<Vec<f32>> {
+         let channels = usize::from(self.info.metadata.channels);
+         let align = usize::from(self.info.block_align).max(1);
+@@ -666,7 +678,7 @@ impl ResampledDecoder {
+             return Ok(Vec::new());
+         }
+         let Some(resampler) = &mut self.resampler else {
+-            let samples = self.decoder.read(self.input_remaining.min(2048) as usize)?;
++            let samples = self.decoder.processed(self.input_remaining.min(2048) as usize)?;
+             self.input_remaining -= (samples.len() / self.channels) as u64;
+             self.output_remaining = self
+                 .output_remaining
+@@ -676,7 +688,7 @@ impl ResampledDecoder {
+         let frames = resampler.input_frames_next();
+         let mut input = self
+             .decoder
+-            .read(self.input_remaining.min(frames as u64) as usize)?;
++            .processed(self.input_remaining.min(frames as u64) as usize)?;
+         self.input_remaining -= (input.len() / self.channels) as u64;
+         input.resize(frames * self.channels, 0.0);
+         let input = InterleavedSlice::new(&input, self.channels, frames).map_err(audio_error)?;
+diff --git a/crates/audiolib-audio/src/engine.rs b/crates/audiolib-audio/src/engine.rs
+index 3b7a814..b4bc023 100644
+--- a/crates/audiolib-audio/src/engine.rs
++++ b/crates/audiolib-audio/src/engine.rs
+@@ -1,3 +1,4 @@
++// SoundVault custom changes 2026-12-23 (v1.7.10 base).
+ // crates/audiolib-audio/src/engine.rs
+ use crate::audition::{AuditionDecoder, AuditionSettings, MonitorOutput};
+ use crate::decoder::Decoder;
+@@ -129,8 +130,8 @@ impl PlaybackConfig {
+ 
+     fn validate(&self) -> Result<()> {
+         self.audition.validate()?;
+-        if !self.volume.is_finite() || !(0.0..=1.0).contains(&self.volume) {
+-            return Err(Error::Validation("Volume must be 0..=1".into()));
++        if !self.volume.is_finite() || !(0.0..=3.981_072).contains(&self.volume) {
++            return Err(Error::Validation("Volume must be 0..=3.981072 (+12 dB)".into()));
+         }
+         if self.buffer_frames > MAX_OUTPUT_BUFFER_FRAMES
+             || self.output_pair > 127
+@@ -1246,6 +1247,7 @@ impl RenderCallback {
+             } else if complete {
+                 self.envelope.level = (self.envelope.level + 1).min(self.envelope.frames - 1);
+             }
++            crate::studio::tap(&self.envelope.last_pcm,gain);
+             let offset = if self.envelope.last_pcm.len() == 2 {
+                 self.pair * 2
+             } else {
+@@ -1319,6 +1321,11 @@ fn prepare_audition_decoder(
+     } else {
+         (position * f64::from(rate)) as u64..decoder.info.metadata.frames
+     };
++    let mut decoder=decoder;
++    if let Some(fx)=crate::studio::FX.lock().unwrap().clone().filter(|f|f.path==decoder.path){
++        let start=range.and_then(|x|x.map_inward(rate,decoder.info.metadata.frames).ok()).map_or(0,|x|x.start_frame);
++        decoder.process=Some(crate::studio::Process{fx,start,end:bounds.end,cursor:bounds.start,fade:(rate as u64/200).min((bounds.end-start)/2)});
++    }
+     AuditionDecoder::routed(decoder, output_rate, bounds, pair, settings, output)
+ }
+ 
+@@ -2160,8 +2167,8 @@ impl Worker {
+                 });
+             }
+             AudioCommand::SetVolume(volume) => {
+-                if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
+-                    return Err(Error::Validation("Volume must be 0..=1".into()));
++                if !volume.is_finite() || !(0.0..=3.981_072).contains(&volume) {
++                    return Err(Error::Validation("Volume must be 0..=3.981072 (+12 dB)".into()));
+                 }
+                 self.config.volume = volume;
+                 if let Some(output) = &mut self.output {
+diff --git a/crates/audiolib-audio/src/lib.rs b/crates/audiolib-audio/src/lib.rs
+index 779c073..1f09d5d 100644
+--- a/crates/audiolib-audio/src/lib.rs
++++ b/crates/audiolib-audio/src/lib.rs
+@@ -6,6 +6,7 @@ mod audition;
+ mod aiff_metadata;
+ #[cfg_attr(not(feature = "playback"), allow(dead_code))]
+ mod decoder;
++pub mod studio;
+ #[cfg(feature = "playback")]
+ mod engine;
+ #[cfg(test)]
+diff --git a/crates/audiolib-audio/src/studio.rs b/crates/audiolib-audio/src/studio.rs
+new file mode 100644
+index 0000000..f0a7848
+--- /dev/null
++++ b/crates/audiolib-audio/src/studio.rs
+@@ -0,0 +1,102 @@
++use crate::{decoder::Decoder,measure::{Meter,Powers}};
++use std::{path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicBool,AtomicU32,AtomicUsize,Ordering::*}}};
++#[derive(Default,Clone)]
++pub struct Fx {pub path:PathBuf,pub reverse:bool,pub fade:bool,pub db:f32}
++pub static FX:Mutex<Option<Fx>>=Mutex::new(None);
++pub(crate) struct Process {pub fx:Fx,pub start:u64,pub end:u64,pub cursor:u64,pub fade:u64}
++impl Process{
++pub fn apply(&mut self,data:&mut [f32],ch:usize){
++let n=data.len()/ch;
++if self.fx.reverse {for i in 0..n/2 {for j in 0..ch {data.swap(i*ch+j,(n-1-i)*ch+j);}}}
++let gain=10f32.powf(self.fx.db/20.);
++for frame in data.chunks_mut(ch){
++let dist=(self.cursor-self.start).min(self.end.saturating_sub(self.cursor+1));
++let k=if self.fx.fade && self.fade>0 {(dist as f32/self.fade as f32).min(1.)}else{1.};
++for x in frame{*x*=gain*k;}
++self.cursor+=1;
++}
++}
++}
++pub struct Report {pub text:String,pub gain:f32,pub first:f64,pub last:f64,pub hits:Vec<f64>}
++fn db(x:f64)->f64{20.*x.max(1e-6).log10()}
++pub fn scan(path:&Path,a:f64,b:f64)->Result<Report,String>{
++let mut d=Decoder::open(path).map_err(|e|e.to_string())?;
++let m=&d.info.metadata;let rate=m.sample_rate;let r=rate as f64;let ch=m.channels as usize;
++let start=(a*r).round() as u64;let end=((b*r).round() as u64).min(m.frames);
++if end<=start||ch==0{return Err("无有效音频".into())}
++let mut meter=Meter::new(rate,ch as u16,end-start);
++let mut p=Powers::new(rate,ch as u16);
++let(mut peak,mut sum,mut mm,mut ss)=(0f64,0f64,0f64,0f64);
++let mut env=Vec::new();let step=(rate/200).max(1) as usize;
++d.seek(start).map_err(|e|e.to_string())?;
++let mut pos=start;
++while pos<end{
++let buf=d.read((end-pos).min((step*32) as u64) as usize).map_err(|e|e.to_string())?;
++if buf.is_empty(){break}
++for part in buf.chunks(step*ch){
++let mut mx=0f64;
++for frame in part.chunks_exact(ch){
++meter.push(frame);
++if p.push(frame){let(mut x,mut y)=(0.,0.);for v in p.values(){x+=v[0];y+=v[1];}mm=mm.max(x);ss=ss.max(y);}
++for &s in frame{let v=s as f64;mx=mx.max(v.abs());sum+=v*v;}
++pos+=1;
++}
++env.push(mx);peak=peak.max(mx);
++}
++}
++let res=meter.finish();let rms=db((sum/((pos-start) as f64*ch as f64).max(1.)).sqrt());
++let fmt=|v:Option<f64>|v.map(|n|format!("{n:.1}")).unwrap_or("—".into());
++let lufs=|power:f64,secs:f64|fmt((power>0.&&(pos-start) as f64>=secs*r).then(||-0.691+10.*power.log10()));
++let gain=(-18.-res.integrated_lufs.unwrap_or(rms)).clamp(-60.,18.).min(-1.-res.true_peak_dbtp.unwrap_or(db(peak))) as f32;
++let text=format!("LUFS   I  {}     S max  {}     M max  {}     •     TP  {} dBTP\nPeak  {:.1}     RMS  {:.1} dBFS     Crest  {:.1} dB     Corr  {}",fmt(res.integrated_lufs),lufs(ss,3.),lufs(mm,0.4),fmt(res.true_peak_dbtp),db(peak),rms,db(peak)-rms,fmt(res.stereo_correlation));
++let gate=(peak*0.01).max(0.0001);let t=|i:usize|a+i as f64*step as f64/r;
++let first=env.iter().position(|x|*x>gate).map(|i|t(i.saturating_sub(2))).unwrap_or(a);
++let last=env.iter().rposition(|x|*x>gate).map(|i|t(i+7).min(b)).unwrap_or(b);
++let mut hits=vec![];let mut slow=0f64;
++for(i,x)in env.into_iter().enumerate(){
++if x>gate && x>slow*2.2 && t(i)-hits.last().copied().unwrap_or(-1.)>0.085 {hits.push((t(i)-0.005).max(a));}
++slow=slow*0.85+x*0.15;
++}
++Ok(Report{text,gain,first,last,hits})
++}
++pub static ACTIVE:AtomicBool=AtomicBool::new(false);
++static HEAD:AtomicUsize=AtomicUsize::new(0);
++static RING:[AtomicU32;4096]=[const{AtomicU32::new(0)};4096];
++pub(crate) fn tap(v:&[f32],gain:f32){
++if !ACTIVE.load(Relaxed)||v.is_empty(){return}
++let i=HEAD.load(Relaxed);
++let x=v[0];let y=*v.get(1).unwrap_or(&x);
++RING[i%4096].store(((x+y)*0.5*gain).to_bits(),Relaxed);
++HEAD.store(i.wrapping_add(1),Release);
++}
++pub fn spectrum(rate:u32)->Vec<f32>{
++let h=HEAD.load(Acquire);let mut re=[0f32;4096];let mut im=[0f32;4096];
++for i in 0..4096usize{re[i.reverse_bits()>>(usize::BITS-12)]=f32::from_bits(RING[(h+i)%4096].load(Relaxed))*(0.5-0.5*(i as f32*std::f32::consts::TAU/4096.).cos());}
++for k in 1..=12{let n=1<<k;for j in 0..n/2{let(s,c)=(-std::f32::consts::TAU*j as f32/n as f32).sin_cos();
++for i in (j..4096).step_by(n){let b=i+n/2;let x=c*re[b]-s*im[b];let y=s*re[b]+c*im[b];re[b]=re[i]-x;im[b]=im[i]-y;re[i]+=x;im[i]+=y;}}}
++let idx=|i:i32|((20.*1000f32.powf(i as f32/60.)*4096./rate.max(1) as f32).round() as usize).clamp(1,2047);
++(0..60).map(|i|{let p=(idx(i)..idx(i+1).max(idx(i)+1)).map(|j|re[j].hypot(im[j])).fold(0.,f32::max);(1.+20.*(p/1024.).log10()/80.).clamp(0.,1.)}).collect()
++}
++pub fn print_wav(fx:Fx,a:f64,b:f64,dest:&Path)->Result<(),String>{
++use std::io::Write;
++let mut d=Decoder::open(&fx.path).map_err(|e|e.to_string())?;
++let m=&d.info.metadata;let rate=m.sample_rate;let ch=m.channels;
++let start=(a*rate as f64).round() as u64;
++let end=((b*rate as f64).round() as u64).min(m.frames);
++let size=end.saturating_sub(start).saturating_mul(4*ch as u64);
++if size==0||size>u32::MAX as u64-36||ch>128{return Err("WAV 超过限制或选区为空".into())}
++d.seek(start).map_err(|e|e.to_string())?;
++d.process=Some(Process{fx,start,end,cursor:start,fade:(rate as u64/200).min((end-start)/2)});
++let mut h=b"RIFF0000WAVEfmt \x10\0\0\0\x03\0".to_vec();
++h[4..8].copy_from_slice(&(size as u32+36).to_le_bytes());
++h.extend(ch.to_le_bytes());h.extend(rate.to_le_bytes());h.extend((rate*ch as u32*4).to_le_bytes());h.extend((ch*4).to_le_bytes());h.extend(32u16.to_le_bytes());h.extend(b"data");h.extend((size as u32).to_le_bytes());
++let mut out=std::io::BufWriter::new(std::fs::File::create_new(dest).map_err(|e|e.to_string())?);
++let result=(||->Result<(),String>{
++out.write_all(&h).map_err(|e|e.to_string())?;let mut left=size;
++while left>0{let buf=d.processed(8192).map_err(|e|e.to_string())?;
++if buf.is_empty(){return Err("音频提前结束".into())}
++let bytes:Vec<u8>=buf.into_iter().flat_map(f32::to_le_bytes).collect();
++out.write_all(&bytes).map_err(|e|e.to_string())?;left-=bytes.len() as u64;}
++out.flush().map_err(|e|e.to_string())})();
++drop(out);if result.is_err(){let _=std::fs::remove_file(dest);}result
++}
+diff --git a/crates/audiolib-core/src/config.rs b/crates/audiolib-core/src/config.rs
+index 3a77b37..d164367 100644
+--- a/crates/audiolib-core/src/config.rs
++++ b/crates/audiolib-core/src/config.rs
+@@ -1,3 +1,4 @@
++// SoundVault custom changes 2026-12-23 (v1.7.10 base).
+ // crates/audiolib-core/src/config.rs
+ //! Portable defaults and one-time, read-only interpretation of legacy YAML settings.
+ use crate::{Error, Result, SortOrder};
+@@ -904,7 +905,7 @@ impl AppConfig {
+             }
+             if let Some(volume) = yaml["playback"]["default_volume"].as_f64()
+                 && volume.is_finite()
+-                && (0.0..=1.0).contains(&volume)
++                && (0.0..=3.981_072).contains(&volume)
+             {
+                 config.playback["volume"] = serde_json::json!(volume);
+             }
+diff --git a/crates/audiolib-update/src/deploy.rs b/crates/audiolib-update/src/deploy.rs
+index 3fd3602..d1a3c52 100644
+--- a/crates/audiolib-update/src/deploy.rs
++++ b/crates/audiolib-update/src/deploy.rs
+@@ -407,7 +407,7 @@ fn record_result(plan: &Plan, stage: &Path, text: &str) {
+     if validate_unlinked(&path).is_ok() {
+         let _ = std::fs::write(path, text);
+     }
+-    eprintln!("AudioLib update: {text}");
++    eprintln!("OKSoundVault update: {text}");
+ }
+ 
+ const SUCCESS_RESULT: &str = "Update installed and application restarted.\n";
+@@ -688,7 +688,7 @@ pub(crate) fn exercise_deploy(install: &Path, stage: &Path, fail_after_backup: b
+     let plan = Plan {
+         install: install.to_owned(),
+         product,
+-        executable: "AudioLibExplorer.exe".into(),
++        executable: "OKSoundVault.exe".into(),
+         arguments: vec![],
+         working_directory: install.to_owned(),
+         files,
+@@ -745,7 +745,7 @@ mod process_tests {
+         std::fs::create_dir(stage.path().join("payload")).unwrap();
+         for name in package::required(Product::Desktop) {
+             std::fs::write(install.join(name), b"old").unwrap();
+-            if *name == "AudioLibExplorer.exe" {
++            if *name == "OKSoundVault.exe" {
+                 std::fs::copy(
+                     std::env::current_exe().unwrap(),
+                     stage.path().join("payload").join(name),
+@@ -767,7 +767,7 @@ mod process_tests {
+         let plan = Plan {
+             install: install.canonicalize().unwrap(),
+             product: Product::Desktop,
+-            executable: "AudioLibExplorer.exe".into(),
++            executable: "OKSoundVault.exe".into(),
+             arguments: [
+                 "--exact",
+                 "deploy::process_tests::restart_fixture",
+diff --git a/crates/audiolib-update/src/lib.rs b/crates/audiolib-update/src/lib.rs
+index f8f1cb6..3e0a97f 100644
+--- a/crates/audiolib-update/src/lib.rs
++++ b/crates/audiolib-update/src/lib.rs
+@@ -18,9 +18,9 @@ use std::{io::Read, path::Path, time::Duration};
+ 
+ pub use deploy::{PreparedUpdate, handle_update_helper};
+ 
+-const REPOSITORY: &str = "Freedragonlancer/AudioLib-Explorer";
++const REPOSITORY: &str = "annwangahg-hub/OKSoundVault";
+ const RELEASES_API: &str =
+-    "https://api.github.com/repos/Freedragonlancer/AudioLib-Explorer/releases";
++    "https://api.github.com/repos/annwangahg-hub/OKSoundVault/releases";
+ const MAX_JSON: u64 = 8 * 1024 * 1024;
+ const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
+ const EMPTY_LIST_RETRIES: u32 = 2;
+@@ -500,7 +500,7 @@ impl UpdateClient {
+         let mut response = self
+             .agent
+             .get(url)
+-            .header("User-Agent", "AudioLibExplorer-Updater")
++            .header("User-Agent", "OKSoundVault-Updater")
+             .header("Accept", "application/vnd.github+json")
+             .config()
+             .timeout_global(Some(timeout))
+@@ -529,7 +529,7 @@ impl UpdateClient {
+         let mut response = self
+             .agent
+             .get(&asset.browser_download_url)
+-            .header("User-Agent", "AudioLibExplorer-Updater")
++            .header("User-Agent", "OKSoundVault-Updater")
+             .call()?;
+         let mut reader = response.body_mut().as_reader().take(asset.size + 1);
+         let mut file = std::fs::File::create_new(destination)?;
+@@ -629,7 +629,7 @@ fn asset_names_for_platform(
+     );
+     let canonical = match (product, platform) {
+         (Product::Desktop, Platform::WindowsX64) => {
+-            format!("AudioLibExplorer-{tag}-win-x64-portable.zip")
++            format!("OKSoundVault-{tag}-win-x64-portable.zip")
+         }
+         (Product::Server, Platform::WindowsX64) => {
+             format!("AudioLibServer-{tag}-win-x64.zip")
+@@ -643,7 +643,7 @@ fn asset_names_for_platform(
+         _ => bail!("Automatic updates are unavailable for this product/platform"),
+     };
+     let legacy = match product {
+-        Product::Desktop => canonical.replacen("AudioLibExplorer-v", "AudioLibExplorer-", 1),
++        Product::Desktop => canonical.replacen("OKSoundVault-v", "OKSoundVault-", 1),
+         Product::Server => canonical.replacen("AudioLibServer-v", "audiolib-server-", 1),
+     };
+     let mut names = vec![canonical.clone()];
+diff --git a/crates/audiolib-update/src/package.rs b/crates/audiolib-update/src/package.rs
+index 744dca5..8fc3517 100644
+--- a/crates/audiolib-update/src/package.rs
++++ b/crates/audiolib-update/src/package.rs
+@@ -132,7 +132,7 @@ fn allowed_for(product: Product, text: &str, windows: bool) -> bool {
+     match product {
+         Product::Desktop => matches!(
+             text,
+-            "AudioLibExplorer.exe" | "AudioLibCli.exe" | "Start-AudioLibExplorer.cmd"
++            "OKSoundVault.exe" | "AudioLibCli.exe" | "Start-OKSoundVault.cmd"
+         ),
+         Product::Server => {
+             text == if windows {
+@@ -155,9 +155,9 @@ pub(crate) fn required(product: Product) -> &'static [&'static str] {
+ fn required_for(product: Product, windows: bool) -> &'static [&'static str] {
+     match product {
+         Product::Desktop => &[
+-            "AudioLibExplorer.exe",
++            "OKSoundVault.exe",
+             "AudioLibCli.exe",
+-            "Start-AudioLibExplorer.cmd",
++            "Start-OKSoundVault.cmd",
+             "LICENSE",
+             "THIRD_PARTY.md",
+         ],
+diff --git a/crates/audiolib-update/src/tests.rs b/crates/audiolib-update/src/tests.rs
+index 1fbcc92..f759620 100644
+--- a/crates/audiolib-update/src/tests.rs
++++ b/crates/audiolib-update/src/tests.rs
+@@ -101,7 +101,7 @@ fn wrong_repository_duplicate_and_incomplete_assets_are_reported() {
+     let mut wrong = release("v0.6.2", false, false);
+     wrong.assets[0].browser_download_url = wrong.assets[0]
+         .browser_download_url
+-        .replace("Freedragonlancer", "attacker");
++        .replace("annwangahg-hub", "attacker");
+     let error = client.select(vec![wrong]).unwrap_err().to_string();
+     assert!(
+         error.contains("v0.6.2") && error.contains("no valid package"),
+@@ -671,7 +671,7 @@ fn deployment_and_rollback_preserve_private_files() {
+         std::fs::write(install.join("library.db"), b"user database").unwrap();
+         deploy::exercise_deploy(&install, &stage, rollback).unwrap();
+         assert_eq!(
+-            std::fs::read(install.join("AudioLibExplorer.exe")).unwrap(),
++            std::fs::read(install.join("OKSoundVault.exe")).unwrap(),
+             if rollback { b"old" } else { b"new" }
+         );
+         assert_eq!(
+@@ -839,7 +839,7 @@ fn default_releases_api_is_unchanged() {
+     assert_eq!(client.releases_api(), RELEASES_API);
+     assert_eq!(
+         RELEASES_API,
+-        "https://api.github.com/repos/Freedragonlancer/AudioLib-Explorer/releases"
++        "https://api.github.com/repos/annwangahg-hub/OKSoundVault/releases"
+     );
+ }
+ 
+@@ -1132,3 +1132,22 @@ fn extract_published_update_archives() {
+         assert!(!payload.path().join("._LICENSE").exists());
+     }
+ }
++
++/// Point OKSOUNDVAULT_TEST_ZIP at the final distribution to exercise the shipped layout.
++#[cfg(windows)]
++#[test]
++fn oksoundvault_release_fixture() {
++    let Some(file) = std::env::var_os("OKSOUNDVAULT_TEST_ZIP") else { return };
++    let path = std::path::PathBuf::from(file);
++    let name = path.file_name().unwrap().to_str().unwrap();
++    let mut tag = name.strip_prefix("OKSoundVault-").unwrap().strip_suffix("-win-x64-portable.zip").unwrap();
++    let candidate = release(tag, false, false);
++    let older = UpdateClient::new(Product::Desktop, Channel::Stable, "0.9.0").unwrap();
++    assert_eq!(older.select(vec![candidate]).unwrap().unwrap().asset.name, name);
++    tag = tag.trim_start_matches('v');
++    let current = UpdateClient::new(Product::Desktop, Channel::Stable, tag).unwrap();
++    assert!(current.select(vec![release(&format!("v{tag}"), false, false)]).unwrap().is_none());
++    let temp = tempfile::tempdir().unwrap();
++    package::extract_for_platform(&path, temp.path(), Product::Desktop, name, Platform::WindowsX64).unwrap();
++    assert!(temp.path().join("OKSoundVault.exe").is_file());
++}
+diff --git a/tools/portable-files.json b/tools/portable-files.json
+index 150ee7b..e8cba75 100644
+--- a/tools/portable-files.json
++++ b/tools/portable-files.json
+@@ -1,4 +1,5 @@
+ [
++  "OKSoundVault-Replace.lua",
+   "README.md",
+   "README.zh-CN.md",
+   "LICENSE",
+diff --git a/tools/reaper/OKSoundVault-Replace.lua b/tools/reaper/OKSoundVault-Replace.lua
+new file mode 100644
+index 0000000..161376d
+--- /dev/null
++++ b/tools/reaper/OKSoundVault-Replace.lua
+@@ -0,0 +1,61 @@
++-- OKSoundVault | Replace selected item with a new take (Windows)
++local r = reaper
++local dir = os.getenv("LOCALAPPDATA") .. "\\AudioLibEdits\\"
++r.RecursiveCreateDirectory(dir,0)
++local function write(name,value)
++  local f=io.open(dir..name,"wb")
++  if f then f:write(value) f:close() end
++end
++local function target()
++  if r.CountSelectedMediaItems(0)~=1 then return end
++  local item=r.GetSelectedMediaItem(0,0)
++  if r.GetMediaItemInfo_Value(item,"C_LOCK")~=0 then return end
++  local old=r.GetActiveTake(item)
++  if not old or r.TakeIsMIDI(old) then return end
++  return item,old
++end
++local function replace(id)
++  local item,old=target()
++  if not item then return "请选择一个未锁定的音频 Item" end
++  local src=r.PCM_Source_CreateFromFile(dir.."ALE-"..id..".wav")
++  if not src then return "REAPER 无法打开 WAV" end
++  local seconds,qn=r.GetMediaSourceLength(src)
++  local len=r.GetMediaItemInfo_Value(item,"D_LENGTH")
++  if qn or seconds<=0 or len<=0 then r.PCM_Source_Destroy(src) return "音频长度无效" end
++  r.Undo_BeginBlock2(0)
++  local take=r.AddTakeToMediaItem(item)
++  local ok=take and r.SetMediaItemTake_Source(take,src)
++  if ok then
++    r.SetMediaItemTakeInfo_Value(take,"D_STARTOFFS",0)
++    r.SetMediaItemTakeInfo_Value(take,"B_PPITCH",1)
++    r.SetMediaItemTakeInfo_Value(take,"D_PLAYRATE",seconds/len)
++    r.GetSetMediaItemTakeInfo_String(take,"P_NAME","OKSoundVault "..id,true)
++    r.SetActiveTake(take)
++  else
++    r.PCM_Source_Destroy(src)
++    r.SetActiveTake(old)
++  end
++  r.UpdateItemInProject(item)
++  r.Undo_EndBlock2(0,"OKSoundVault • Replace as take",-1)
++  r.UpdateArrange()
++  return ok and "已添加新 Take 并适配原时长，可撤销" or "替换失败，请撤销并检查工程"
++end
++local last=-10
++os.remove(dir.."request")
++r.atexit(function() os.remove(dir.."online") end)
++local function tick()
++  local t=r.time_precise()
++  if t-last>1 then write("online","1") last=t end
++  local f=io.open(dir.."request","rb")
++  if f then
++    local id=f:read(32) f:close()
++    if os.remove(dir.."request") and id and id:match("^%d+$") and #id==13 then
++      if math.abs(os.time()-tonumber(id)/1000)<5 then
++        local ok,msg=pcall(replace,id)
++        write(id..".ack",ok and msg or "REAPER 操作失败，请检查工程")
++      end
++    end
++  end
++  r.defer(tick)
++end
++tick()

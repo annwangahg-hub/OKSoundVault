@@ -1,0 +1,13 @@
+Windows x64 / Rust stable MSVC, Visual Studio C++ tools, Windows SDK, LLVM. See upstream README for prerequisites. From extracted source root in PowerShell:
+. ./tools/prepare-asio.ps1
+$env:CXXFLAGS='/EHsc'
+$env:CC='clang-cl'
+$env:CXX='clang-cl'
+$env:AR='llvm-lib'
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER='lld-link.exe'
+$env:CARGO_PROFILE_RELEASE_LTO='false'
+$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16'
+$env:CARGO_PROFILE_RELEASE_OPT_LEVEL='1'
+$env:CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL='0'
+cargo +stable build --config 'profile.release.package.audiolib-desktop.opt-level=0' --config 'profile.release.package.audiolib-desktop.codegen-units=256' --locked --release -p audiolib-desktop -p audiolib-cli --features audiolib-desktop/asio,audiolib-cli/asio
+# Desktop binary: target/x86_64-pc-windows-msvc/release/OKSoundVault.exe
