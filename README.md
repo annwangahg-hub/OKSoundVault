@@ -14,6 +14,22 @@ Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://g
 
 启动检查和「关于 → 检查软件更新」查询本仓库的 GitHub Releases。安装需要用户确认，下载完整便携包并核对 SHA-256。可在程序目录创建空文件 `disable-startup-check.txt` 关闭启动检查，仍能手动检查。更新需要可写目录。首次独立版为 v1.0.0，上游版本号不用于比较。
 
+## v1.0.8 试听工作台与描述检索
+
+切换本地素材会关闭高低切并恢复 80 Hz、12 kHz，三个峰值 EQ 回到 0 dB。同一条音频的暂停、定位、循环不触发复位。FX 中选 EQ 1–3 后可拖动图形或调节频率、增益、Q。金色曲线为频响近似值。点预设编号切换三个槽位，保存和加载仅处理 EQ。
+
+在 FX 中点 +1 至 +4 载入当前本地 WAV 或选区，保留加入时的反放、增益、EQ、淡化。先关闭工作台选择另一条，再打开加入下一层。S 为独听，M 为静音。A 试听 1/2 层，B 试听 3/4 层。音高按变速处理，修改后重新点击试听，使用 Windows 默认音频设备。多声道取前两声道，变调后每层最长 120 秒。混音峰值超过满刻度时自动衰减，分轨保留各自增益。
+
+选择导出分轨 + RPP，得到 Mix.wav、各启用层的 48 kHz 浮点 WAV 及 Layers.rpp。请保留整个文件夹。打开工程后，在 REAPER 的 Actions 中加载单独提供的 OKSoundVault-LayerFX.lua，选中目标轨道，输入已扫描的 VST3 名称或 FXChains 下的 .RfxChain 文件名。效果由 REAPER 托管，不会自动写入 Mix.wav。
+
+主搜索栏识别常见中文声音描述，显示可移除的匹配词。部分零命中查询会添加相关概念，保留排除词。补充标签会把文件名和 BWF 描述命中的词加入当前素材的标签栏，沿用原有保存机制。本页查重对同尺寸候选逐字节比较，输出报告，不删除素材。私测版本按钮打开 GitHub 私有发布页，需要浏览器登录。
+
+可选听感检索使用离线 CLAP。仅处理本页前 100 条的前 10 秒，向量缓存在 %LOCALAPPDATA%\OKSoundVault\listen.sqlite。首次使用前，在 %LOCALAPPDATA%\OKSoundVault\clap-env 建立 Python 虚拟环境，安装 torch、transformers、soundfile、scipy、numpy，另将兼容 Hugging Face ClapModel 的完整 safetensors 模型和预处理器放入 %LOCALAPPDATA%\OKSoundVault\clap-model。模型和 Python 未随包提供。输入英文或词表支持的中文描述，完成后自动试听最高匹配，可点上一条、下一条比较。
+
+## v1.0.7 精简 AI 搜索侧栏
+
+AI 搜索侧栏按窗口宽度的 15.5% 布局，范围为 260–300 逻辑像素。缩短按钮文字，提示词保存操作改为上下排列。独立设置页宽度保持不变。
+
 ## v1.0.6 离线描述搜索
 
 可在软件内检查更新。v1.0.6 与此前的同版本测试包内容一致，已安装者无需重复更新。压缩包内 README 的私测说明已过期。更新前建议备份资料库。
@@ -53,9 +69,12 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 ## 源码与许可
 
-[完整对应源码](OKSoundVault-v1.0.6-source.zip) · [相对上游的改动](OKSoundVault-v1.0.6.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
+[完整对应源码](OKSoundVault-v1.0.8-source.zip) · [相对上游的改动](OKSoundVault-v1.0.8.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
 
 完整源码基于上游提交 bccd317b8807af1466bb3b2df02fa4080c2e5d7e，已包含补丁。修改内容包括桌面品牌、主题、监听增益、FX、REAPER 脚本和独立更新通道。源代码包内上游文档描述原项目，定制版使用本页说明。
+
+
+
 
 
 
