@@ -2,6 +2,15 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## v1.0.10 · 专业试听与参考音频检索
+
+- 描述模式可显示中文概念对应的英文检索词，支持盔甲、脚步、刀剑、法术、水墨和界面声音等词组。使用本地同义词表，排除词前显示减号。
+- 在主窗口放下单个本地音频文件会改用该文件作为参考并启动相似检索。REAPER 需要实际拖出媒体文件，例如渲染后的 WAV。参考素材管理窗口仍可手动添加多条。相似搜索依赖已建立的音色索引。
+- 打开 FX → PRO 调节 Pitch（±24 半音）及 Speed（0.25–4 倍）。关闭 Varispeed 时音高和速度独立，开启后用 Speed 联动。切换 Stereo、Mono、Mid、Side、旁通或调整 ADSR 包络。两侧波形区域和 In / Out 控制 0–1000 ms 淡入淡出，拖动结束后应用。原四层面板在 Layers。
+- 频谱及实时 LUFS M / S / I 使用软件监听信号。分析按钮显示原始文件或选区的综合、短时最大、瞬时最大及峰值。自动 −18 为本次会话启用换素材分析，增益受峰值余量限制，极短片段使用 RMS 估算。
+- 波形选区准备完成后可直接拖出处理过的文件，或用「导出 WAV」。原音频不修改。
+- VST3 通过默认路径安装的 REAPER x64 离线处理，仅选择自己信任的 .RfxChain。保存插件链后选择「VST3 链」，等选区准备完成后点「听渲染」，也可导出或拖出。实时监听不包括外部插件。渲染试听沿用分层播放器的系统默认输出与 120 秒上限。需要本机已安装并授权相关插件。插件链联动尚未实机验证。
+
 ## 下载与使用
 
 从 [Releases](https://github.com/annwangahg-hub/OKSoundVault/releases) 选择以 `-win-x64-portable.zip` 结尾的附件。新建文件夹并完整解压，运行 **OKSoundVault.exe**。Windows 构建未签名。首次迁移前退出旧版并备份数据库和设置。本版沿用 AudioLibExplorer 的用户数据目录，旧客户端不会自动迁移到本更新通道。
@@ -69,7 +78,7 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 ## 源码与许可
 
-[完整对应源码](OKSoundVault-v1.0.9-source.zip) · [相对上游的改动](OKSoundVault-v1.0.9.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
+[完整对应源码](OKSoundVault-v1.0.10-source.zip) · [相对上游的改动](OKSoundVault-v1.0.10.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
 
 完整源码基于上游提交 bccd317b8807af1466bb3b2df02fa4080c2e5d7e，已包含补丁。修改内容包括桌面品牌、主题、监听增益、FX、REAPER 脚本和独立更新通道。源代码包内上游文档描述原项目，定制版使用本页说明。
 
@@ -91,4 +100,5 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 每次输出独立的 Foley.rpp 与 Footsteps.csv 到 %LOCALAPPDATA%\AudioLibEdits\AutoFoley。工程引用视频和 WAV 原路径，视频轨音量默认为零。移动工程前请在 REAPER 另存并复制媒体。自动打开使用默认安装路径的 REAPER x64，如未找到请自行打开 RPP。
 
 依赖系统 ONNX Runtime、Shutter Encoder 默认目录或程序同目录下的 ffmpeg.exe 与 ffprobe.exe。内置 MoveNet SinglePose Lightning，模型来源 https://huggingface.co/Xenova/movenet-singlepose-lightning 。
+
 
