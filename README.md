@@ -2,6 +2,19 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## v1.0.12 · Windows 扫描优化
+
+- 桌面端每批写入 256 条，减少提交和搜索缓存维护次数，新文件入库时避免深拷贝元数据。
+- 复用 Windows 目录枚举返回的大小和修改时间，普通音频文件减少一次属性查询。重解析点和属性读取失败时仍按路径查询。
+- 增量扫描时每条匹配记录只解码一次元数据，保留版本、大小和修改时间校验。无需重建数据库。
+
+## v1.0.11 · 素材声道切换与图形 EQ
+
+- 本地素材的 MONO / STEREO 按钮联动试听、主波形和 WAV 输出。双声道转单声道取左右平均，单声道转双声道复制至左右。多声道素材保留 MULTI 选项。
+- 切换到其他文件恢复该文件的原始声道。原始素材不修改。PRO 的 Mid / Side 等监听与声道转换独立。
+- 拖出波形选区或通过 FX 导出 WAV 会保留效果和目标声道。单独拖出当前列表项时仅转换声道，转换副本保存在 %LOCALAPPDATA%\AudioLibEdits\Channels。批量拖出保留原文件。长音频的单声道概览使用缓存峰值估算。
+- 波形下方增加 20 Hz–20 kHz 图形 EQ。拖动绿色低切点或黄色高切点即可启用并调节，上方跟随显示截止频率。双击恢复该点默认频率，左右按钮独立开关，复位可关闭两段滤波。
+
 ## v1.0.10 · 专业试听与参考音频检索
 
 - 描述模式可显示中文概念对应的英文检索词，支持盔甲、脚步、刀剑、法术、水墨和界面声音等词组。使用本地同义词表，排除词前显示减号。
@@ -78,7 +91,7 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 ## 源码与许可
 
-[完整对应源码](OKSoundVault-v1.0.10-source.zip) · [相对上游的改动](OKSoundVault-v1.0.10.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
+[完整对应源码](OKSoundVault-v1.0.12-source.zip) · [相对上游的改动](OKSoundVault-v1.0.12.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
 
 完整源码基于上游提交 bccd317b8807af1466bb3b2df02fa4080c2e5d7e，已包含补丁。修改内容包括桌面品牌、主题、监听增益、FX、REAPER 脚本和独立更新通道。源代码包内上游文档描述原项目，定制版使用本页说明。
 
@@ -100,5 +113,7 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 每次输出独立的 Foley.rpp 与 Footsteps.csv 到 %LOCALAPPDATA%\AudioLibEdits\AutoFoley。工程引用视频和 WAV 原路径，视频轨音量默认为零。移动工程前请在 REAPER 另存并复制媒体。自动打开使用默认安装路径的 REAPER x64，如未找到请自行打开 RPP。
 
 依赖系统 ONNX Runtime、Shutter Encoder 默认目录或程序同目录下的 ffmpeg.exe 与 ffprobe.exe。内置 MoveNet SinglePose Lightning，模型来源 https://huggingface.co/Xenova/movenet-singlepose-lightning 。
+
+
 
 
