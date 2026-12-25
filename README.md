@@ -2,6 +2,12 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## v1.0.15 · Windows 试听工作台布局修复和中英检索
+
+- 普通搜索和文件名搜索自动扩展词库中的中文音效关键词，同时匹配原词和英文，无需启用 AI 或重建音效库。
+- 展开时固定搜索栏、列表和波形的起始位置，避免顶部留白和工作台覆盖波形。
+- 优先利用窗口下方的可用空间。最大化或空间不足时，沿右侧滚动条向下查看工作台，展开时不再自动滚动。
+
 ## v1.0.14 · Windows 工作台展开与 WAV 另存为
 
 - 试听工作台接在主界面下方。窗口下方有足够空间时向下加高，最大化或空间不足时使用页面滚动。收起时恢复原高度，手动改变高度后不强制恢复。
@@ -103,7 +109,7 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 ## 源码与许可
 
-[完整对应源码](OKSoundVault-v1.0.14-source.zip) · [相对上游的改动](OKSoundVault-v1.0.14.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
+[完整对应源码](OKSoundVault-v1.0.15-source.zip) · [相对上游的改动](OKSoundVault-v1.0.15.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
 
 完整源码基于上游提交 bccd317b8807af1466bb3b2df02fa4080c2e5d7e，已包含补丁。修改内容包括桌面品牌、主题、监听增益、FX、REAPER 脚本和独立更新通道。源代码包内上游文档描述原项目，定制版使用本页说明。
 
@@ -125,6 +131,7 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 每次输出独立的 Foley.rpp 与 Footsteps.csv 到 %LOCALAPPDATA%\AudioLibEdits\AutoFoley。工程引用视频和 WAV 原路径，视频轨音量默认为零。移动工程前请在 REAPER 另存并复制媒体。自动打开使用默认安装路径的 REAPER x64，如未找到请自行打开 RPP。
 
 依赖系统 ONNX Runtime、Shutter Encoder 默认目录或程序同目录下的 ffmpeg.exe 与 ffprobe.exe。内置 MoveNet SinglePose Lightning，模型来源 https://huggingface.co/Xenova/movenet-singlepose-lightning 。
+
 
 
 
