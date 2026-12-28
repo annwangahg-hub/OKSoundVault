@@ -1,0 +1,35 @@
+[package]
+name = "audiolib-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "AudioLibCli"
+path = "src/main.rs"
+
+[dependencies]
+audiolib-render = { path = "../../crates/audiolib-render" }
+audiolib-dsp = { path = "../../crates/audiolib-dsp" }
+audiolib-ai = { path = "../../crates/audiolib-ai" }
+chrono.workspace = true
+serde.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+tempfile.workspace = true
+audiolib-core = { path = "../../crates/audiolib-core" }
+audiolib-db = { path = "../../crates/audiolib-db" }
+audiolib-audio = { path = "../../crates/audiolib-audio", features = ["playback"] }
+audiolib-ipc = { path = "../../crates/audiolib-ipc" }
+audiolib-remote = { path = "../../crates/audiolib-remote" }
+anyhow.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
+
+[dev-dependencies]
+rusqlite.workspace = true
+
+[features]
+asio = ["audiolib-audio/asio"]

@@ -1,0 +1,37 @@
+[package]
+name = "audiolib-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Optional local inference. The client installer extracts a pinned runtime on explicit request.
+zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-23", "cuda"] }
+audiolib-audio = { path = "../audiolib-audio", default-features = false }
+audiolib-ai = { path = "../audiolib-ai" }
+audiolib-core = { path = "../audiolib-core" }
+audiolib-db = { path = "../audiolib-db", default-features = false, features = ["scanner"] }
+audiolib-windows = { path = "../audiolib-windows" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# FLAC previews are decoded to PCM on the stream thread (the engine plays WAV only).
+symphonia = { workspace = true, features = ["flac"] }
+thiserror.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+zstd = "0.13"
+# `platform-verifier`: certificates are checked against the OS trust store (Windows
+# certificate store, macOS keychain), so corporate and Windows-installed roots work.
+ureq = { workspace = true, features = ["platform-verifier"] }
+# Same rustls as ureq: TLS error classification and the connection test's handshake step.
+rustls.workspace = true
+# SHA-256 of a downloaded list Waveform bundle (ETag check, §9.4.2); already used by rustls.
+ring = "0.17"
+rustls-platform-verifier.workspace = true
+
+[dev-dependencies]
+# Local TLS integration tests: a throwaway CA trusted only inside tests.
+rcgen.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name="audiolib-foley"
+version="1.0.9"
+edition="2024"
+[dependencies]
+serde_json.workspace=true
+anyhow.workspace=true
+[build-dependencies]
+cc="1"

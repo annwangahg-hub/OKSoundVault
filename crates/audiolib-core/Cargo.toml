@@ -1,0 +1,19 @@
+[package]
+name = "audiolib-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+serde_yaml = "0.9"
+unicode-segmentation = "=1.13.3"
+semver.workspace = true
+
+[dev-dependencies]
+schemars = "1"
+tempfile.workspace = true
+

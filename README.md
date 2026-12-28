@@ -2,6 +2,61 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## 当前源码 v1.0.25 · Windows x64
+
+音效库、Whoosh 和 REAPER 联动共用这个仓库。直接从仓库根目录构建，步骤见 [BUILD.txt](BUILD.txt)。根目录里的历史压缩包和补丁供旧版本查阅。GitHub Releases 的安装包版本可能早于主分支。
+
+- [音效库桌面程序](app/audiolib-desktop/) 负责检索、选区和试听。声音列表可单独滚动，Shift 加滚轮控制整个工作区。
+- [Whoosh](Whoosh-zh.txt) 使用选中的本地 WAV 或框选片段。点击播放栏的 Whoosh 展开，再次点击收起。[控制逻辑](app/audiolib-desktop/src/whoosh.rs) 调用内置的 [C++ 引擎](app/audiolib-desktop/whoosh/)，无需安装独立插件。
+- [REAPER 工具](tools/reaper/) 包含导入、替换和分层脚本。[Dock](tools/reaper/dock/README.txt) 为可选的 Windows 停靠扩展，复用当前客户端窗口。
+- 音频处理与索引分别位于 [audiolib-audio](crates/audiolib-audio/) 和 [audiolib-db](crates/audiolib-db/)。开发时请保留用户目录中的素材库、缓存和本机配置，不要提交到 Git。
+
+### v1.0.22 至 v1.0.25
+
+新增整体滚动、Whoosh 多层设计、运动轨迹、分轨与 RPP 导出。支持选中 WAV 自动生成试听，面板随窗口宽度调整。修复 Whoosh 开关及列表与全局滚动的冲突。
+
+## v1.0.21 · Windows
+
+- MP3 分块读取，保留帧校验。音频解析超过 30 秒跳过并记录。增量扫描保留文件指纹校验。
+- 扫描路径旁显示近期速度和当前目录预计剩余时间，按历史扫描或后台目录统计估算。
+- 有问题时，扫描结果的「问题报告」按钮打开本地 ScanReports 目录。报告含本地路径，请注意隐私。
+
+## v1.0.20 · Windows
+
+- 生成变体和数量移至声道按钮旁，窄窗口点击「变体」调整数量。移除 ADSR 控件，保留淡入淡出。
+- 启动默认音量 −6 dB，保留更低音量或静音。调整工作台滚动范围。
+
+## v1.0.19 · Windows
+
+- 按原声 LUFS-I 加试听推子 dB 估算，超过 -9 LUFS-I 时提醒。已弹出的确认框随推子更新，手动确认后播放。
+
+- 调整声音列表连续滚动及刷新时的位置保持。每批变体只选一个保存目录，直接写入该目录，重名自动避让。
+
+## v1.0.18 · Windows
+
+- 声音列表常显纵向滚动条，在素材行上滚动可继续向下浏览，分页模式到底再滚进入下一页。
+- AI 与描述搜索入口使用搜索按钮的高亮色。AI 推荐词可开启多选，再点搜索合并去重后的英文关键词。
+- 试听工作台增加「生成变体 WAV」。设定总数 1–100，默认 5 个，选择输出目录后生成独立子文件夹。单选优先使用框选片段，多选按当前页列表顺序轮流使用原始整段。不覆盖原文件。音高 ±1.5 半音、速度 ±5%、增益 −2 至 0 dB。停止时保留已完成的文件。
+
+## v1.0.17 · Windows
+
+- 高亮搜索栏、描述搜索和 AI 入口，增强联想标签对比度。
+
+- 试听工作台标题与声音列表使用一致的字体，分页旁不再显示 FX。
+
+- 试听工作台改为单列，暂时移除 PRO / Layers 切换入口。
+- 高度不足时，点「查看全部」查看下方包络、VST3 和操作提示，点「返回列表」复原。
+
+## v1.0.16 · Windows
+
+- 左右栏默认宽度各缩减 20%，保留自定义宽度。
+- 优化多目录扫描收尾统计，减少未变化目录的重复写入。
+
+- 添加音效文件夹时，可在同一窗口使用 Ctrl 或 Shift 多选。批量任务顺序扫描，合并重复和嵌套的目录。可选音色索引请在扫描后按目录建立。
+- 扫描结束后，原进度区保留统计，点 × 关闭。
+- 响度警告期间可调节试听音量，确认后继续试听。
+- 声音列表与工作台独立滚动。切换 PRO / Layers 时保持展开，工作台仅保留外部收起入口。
+
 ## v1.0.15 · Windows 试听工作台布局修复和中英检索
 
 - 普通搜索和文件名搜索自动扩展词库中的中文音效关键词，同时匹配原词和英文，无需启用 AI 或重建音效库。
@@ -109,18 +164,7 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 
 ## 源码与许可
 
-[完整对应源码](OKSoundVault-v1.0.15-source.zip) · [相对上游的改动](OKSoundVault-v1.0.15.patch) · [构建说明](BUILD.txt) · [GPL-3.0-only](LICENSE)
-
-完整源码基于上游提交 bccd317b8807af1466bb3b2df02fa4080c2e5d7e，已包含补丁。修改内容包括桌面品牌、主题、监听增益、FX、REAPER 脚本和独立更新通道。源代码包内上游文档描述原项目，定制版使用本页说明。
-
-
-
-
-
-
-
-
-
+本仓库以 AudioLib Explorer 的 bccd317b8807af1466bb3b2df02fa4080c2e5d7e 为基础，保留 [上游说明](README.upstream.md)、[GPL-3.0-only 许可](LICENSE) 和 [第三方声明](THIRD_PARTY.md)。
 
 ## v1.0.9 · Auto Foley 测试功能
 
@@ -131,10 +175,3 @@ Windows 稳定版优先查询本仓库的公开 Latest 发布页，从跳转地�
 每次输出独立的 Foley.rpp 与 Footsteps.csv 到 %LOCALAPPDATA%\AudioLibEdits\AutoFoley。工程引用视频和 WAV 原路径，视频轨音量默认为零。移动工程前请在 REAPER 另存并复制媒体。自动打开使用默认安装路径的 REAPER x64，如未找到请自行打开 RPP。
 
 依赖系统 ONNX Runtime、Shutter Encoder 默认目录或程序同目录下的 ffmpeg.exe 与 ffprobe.exe。内置 MoveNet SinglePose Lightning，模型来源 https://huggingface.co/Xenova/movenet-singlepose-lightning 。
-
-
-
-
-
-
-

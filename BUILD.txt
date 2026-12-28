@@ -13,3 +13,10 @@ $env:CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL='0'
 cargo +stable build --config 'profile.release.package.audiolib-desktop.opt-level=0' --config 'profile.release.package.audiolib-desktop.codegen-units=256' --locked --release -p audiolib-desktop -p audiolib-cli --features audiolib-desktop/asio,audiolib-cli/asio
 # Desktop binary: target/x86_64-pc-windows-msvc/release/OKSoundVault.exe
 
+
+The desktop build uses clang-cl /MT to compile the Whoosh code under app/audiolib-desktop/whoosh and link it into OKSoundVault. This variant has no CLAP runtime dependency. Use the stable toolchain with Windows MSVC, LLVM, Windows SDK and the model and ASIO preparation steps above. The optional portable package uses the normal resources and licenses. Test-only source harnesses outside the workspace are not required.
+
+
+Optional REAPER Dock (x64 Native Tools Command Prompt, from tools/reaper/dock):
+clang-cl /nologo /O2 /MT /LD dock.c /link user32.lib gdi32.lib /out:reaper_oksoundvault64.dll
+See tools/reaper/dock/README.txt for use and limitations.

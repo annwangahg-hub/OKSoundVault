@@ -1,0 +1,185 @@
+#include "engine.hpp"
+struct Bank {U magic=0x32574b4f;U count=N;Params p{};wchar_t path[8][1024]{};};
+struct Writer{
+ FILE*f=nullptr;
+ bool open(wstring file,int n){
+ f=_wfopen(file.c_str(),L"wbx");if(!f)return false;
+ U h[]={0x46464952,U(36+8*n),0x45564157,0x20746d66,16,0x20003,48000,384000,0x200008,0x61746164,U(8*n)};
+ return fwrite(h,1,44,f)==44;}
+ bool write(Frame o){float p[]={float(o.l),float(o.r)};return fwrite(p,4,2,f)==2;}
+ bool close(){if(!f)return true;auto h=f;f=nullptr;return fclose(h)==0;}
+ ~Writer(){close();}
+};
+struct Item {float x,y,w,h;unsigned int color;int style,align;wchar_t text[160];};
+struct Studio {
+ vector<Item> items;
+ void item(float x,float y,float w,float h,COLORREF c,int style=-1,int align=0,const wchar_t*t=L""){
+ if(w<=0||h<=0)return;items.emplace_back();auto&r=items.back();r.x=x;r.y=y;r.w=w;r.h=h;r.color=c;r.style=style;r.align=align;wcsncpy_s(r.text,t,_TRUNCATE);}
+
+ atomic<double> par[N]; array<Audio,8>media{};Bank bank;HWND wnd=nullptr;
+ int sel=0,patch=0,drag=-1,node=-1,batch=1,grab=0,progress=-1,request=0;U seed=15717;
+ atomic<float>head{-1},meter{0};wstring notice=L"Choose a layer, then use the waveform selection above.";wstring folder;
+ Studio(){for(int i=0;i<N;i++)par[i]=info(i).def;}
+ void play(){request=1;}
+ void exportFiles(){request=2;}
+ void update(){}
+ void setAudio(int j,Audio a,const wchar_t*p){media[j]=a;wcsncpy_s(bank.path[j],p,_TRUNCATE);}
+  Params snap(){Params v;for(int i=0;i<N;i++)v[i]=par[i].load();return v;}
+ array<Audio,8> samples(){array<Audio,8>a;for(int j=0;j<8;j++)a[j]=atomic_load(&media[j]);return a;}
+ void put(int i,double val,bool ui=true){
+ if(i<0||i>=N||!isfinite(val))return;auto z=info(i);val=clamp(val,z.lo,z.hi);if(z.step)val=round(val);
+ 
+ par[i]=val;}
+ void apply(const Params&v){for(int i=0;i<N;i++)put(i,v[i]);update();}
+ bool load(const Bank&b){if(b.magic!=0x32574b4f||b.count!=N)return false;
+ for(int i=0;i<N;i++)if(!isfinite(b.p[i]))return false;
+ for(int j=0;j<8;j++)if(b.path[j][1023])return false;
+ int missing=0;for(int i=0;i<N;i++)put(i,i==TRIG?0:b.p[i],false);
+ for(int j=0;j<8;j++){auto a=readwav(b.path[j]);if(*b.path[j]&&!a)missing++;setAudio(j,a,b.path[j]);}
+ notice=missing?L"Missing WAV files. Select the marked layer and reload.":L"Session restored";return true;}
+ void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed){
+ try{
+ FILE*r=_wfopen((dir+L"\\Whoosh.rpp").c_str(),L"wbx");if(!r){progress=-2;return;}
+ fprintf(r,"<REAPER_PROJECT 0.1 \"7.45/win64\" 0\n SAMPLERATE 48000 0 0\n");bool ok=true;
+ for(int j=0;j<8;j++)if(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1)){
+ fprintf(r," <TRACK\n NAME \"OK %s\"\n",slots[j]);for(int i=0;i<count;i++){
+ fprintf(r,"  <ITEM\n   POSITION %.9f\n   LENGTH %.9f\n   LOOP 0\n   FADEIN 1 0 0 1 0 0 0\n   FADEOUT 1 0 0 1 0 0 0\n   NAME \"%02d %s\"\n   <SOURCE WAVE\n    FILE \"%02d_%s.wav\"\n   >\n  >\n",i*(v[TIME]*.001+.25),v[TIME]*.001,i+1,slots[j],i+1,slots[j]);}fprintf(r," >\n");}
+ fprintf(r,">\n");ok=!ferror(r);if(fclose(r))ok=false;
+ for(int i=0;i<count&&ok;i++){
+ Params pv=v;if(i)vary(pv,randseed);Voice z;z.start(pv,a,48000,1);Writer w[9];wstring prefix=dir+L"\\"+(i<9?L"0":L"")+to_wstring(i+1)+L"_";
+ for(int j=0;j<9;j++)if(j==8||(!pv[at(j,MUTE)]&&(!pv[SOLO]||pv[SOLO]==j+1))){
+ string nm=j==8?"Mix":slots[j];if(!w[j].open(prefix+wstring(nm.begin(),nm.end())+L".wav",z.total))ok=false;}
+ for(int n=0;n<z.total&&ok;n++){Frame st[9]{};st[8]=z.next(st);for(int j=0;j<9;j++)if(w[j].f&&!w[j].write(st[j]))ok=false;}
+ for(auto&ww:w)if(!ww.close())ok=false;if(ok)progress=(i+1)*99/count;}
+ progress=ok?100:-2;}catch(...){progress=-2;}}
+ void choose(int j,const wchar_t*p){auto a=readwav(p);if(!a){notice=L"Use mono/stereo PCM 16/24/32 or float32 WAV, up to 64 MiB.";return;}
+ setAudio(j,a,p);sel=j;put(at(j,TYPE),4);put(at(j,MUTE),0);update();notice=L"WAV loaded. Use Grain for a moving texture.";}
+ void file(int mode){
+ wchar_t buf[1024]{};OPENFILENAMEW o{sizeof(o)};o.hwndOwner=wnd;o.lpstrFile=buf;o.nMaxFile=1024;o.lpstrFilter=mode?L"OK Whoosh preset\0*.okw\0\0":L"WAV audio\0*.wav\0\0";o.lpstrDefExt=mode?L"okw":L"wav";o.Flags=OFN_NOCHANGEDIR|OFN_EXPLORER|(mode==2?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
+ if(!(mode==2?GetSaveFileNameW(&o):GetOpenFileNameW(&o)))return;
+ if(!mode){choose(sel,buf);return;}FILE*f=_wfopen(buf,mode==1?L"rb":L"wb");if(!f){notice=L"File unavailable";return;}
+ Bank b;bool ok;if(mode==2){bank.p=snap();ok=fwrite(&bank,1,sizeof(bank),f)==sizeof(bank);}else{ok=fread(&b,1,sizeof(b),f)==sizeof(b)&&load(b);if(ok){update();}}
+ if(fclose(f))ok=false;if(!ok)notice=L"Preset file error";else if(mode==2)notice=L"Saved preset with source references.";}
+ void draw(HDC h,int mx=-1,int my=-1,bool click=false);
+};
+
+const int W=950,H=662;
+const COLORREF bg=RGB(25,27,30),panel=RGB(34,37,42),cell=RGB(49,53,60),white=RGB(231,237,244),quiet=RGB(177,186,196),mint=RGB(131,207,196),gold=RGB(255,184,121);
+wstring ws(string t){return wstring(t.begin(),t.end());}
+void Studio::draw(HDC h,int mx,int my,bool click){
+ auto v=snap();
+ auto rect=[&](int x,int y,int w,int ht,COLORREF c){if(w!=W)item(x,y,w,ht,c);};
+ auto txt=[&](int x,int y,int w,wstring t,COLORREF c=white,int f=0,int align=DT_LEFT){item(x,y,w,26,c,f,align,t.c_str());};
+ auto hot=[&](int x,int y,int w,int d){return click&&mx>=x&&mx<x+w&&my>=y&&my<y+d;};
+ auto btn=[&](int x,int y,int w,wstring s,bool lit=false,COLORREF c=mint){rect(x,y,w,26,lit?c:cell);txt(x,y,w,s,lit?bg:white,1,DT_CENTER);return hot(x,y,w,26);};
+ auto menu=[&](const char*const* names,int count,int cur){
+ HMENU m=CreatePopupMenu();for(int i=0;i<count;i++)AppendMenuW(m,MF_STRING|(i==cur?MF_CHECKED:0),i+1,ws(names[i]).c_str());
+ POINT pt{};GetCursorPos(&pt);ReleaseCapture();int k=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,wnd,nullptr);DestroyMenu(m);return k-1;};
+ auto slider=[&](int x,int y,int w,int i){
+ auto z=info(i);double a=v[i];double f=(a-z.lo)/(z.hi-z.lo);
+ txt(x,y,w-47,ws(z.name),quiet);wchar_t b[30];swprintf_s(b,abs(a)>=100||z.step?L"%.0f":L"%.1f",a);txt(x+w-54,y,54,b,white,1,DT_RIGHT);
+ rect(x,y+28,w,4,cell);rect(x,y+28,int(f*w),4,mint);
+ if(hot(x,y,w,39)||(mx!=-1&&drag==i)){drag=i;put(i,z.lo+sat(double(mx-x)/w)*(z.hi-z.lo));}};
+ auto toggle=[&](int x,int y,int w,int i,wstring t){if(btn(x,y,w,t,v[i]!=0))put(i,!v[i]);};
+ rect(0,0,W,H,bg);txt(18,14,115,L"OK Whoosh",mint,2);txt(135,14,83,media[1]&&v[at(1,TYPE)]>=4?L"WAV":L"",quiet);
+ if(btn(222,14,131,ws(sounds[patch])+L"  +")){int chosen=menu(sounds,6,patch);if(chosen>=0){patch=chosen;auto original=v;preset(v,patch);
+ if(original[at(1,TYPE)]>=4&&media[1]){
+ for(int j=0;j<8;j++)for(int k=0;k<STRIDE;k++)
+ if(j==1||original[at(j,LOCK)]||original[at(j,TYPE)]>=4||k==MUTE)v[at(j,k)]=original[at(j,k)];
+ v[SOLO]=original[SOLO];}
+ apply(v);notice=L"Factory preset loaded. Save custom edits before switching.";}}
+ if(btn(360,14,64,L"读取"))file(1);if(btn(430,14,64,L"保存"))file(2);
+ if(btn(508,14,112,L"随机参数")){vary(v,seed);apply(v);}
+ if(btn(628,14,106,L"试听",true))play();
+ if(btn(750,14,57,to_wstring(batch)+L" x"))batch=batch==1?5:batch==5?10:batch==10?20:1;
+ if(btn(814,14,120,L"导出 WAV",true,gold))exportFiles();
+ rect(16,54,285,363,panel);txt(28,62,174,L"声音分层",mint,1);txt(212,62,80,L"独听  锁定",quiet);
+ for(int j=0;j<8;j++){
+ int y=98+j*38+(j>=4?8:0);bool lit=j==sel;auto c=j<4?mint:gold;
+ if(j==4)rect(29,y-10,258,1,cell);
+ if(btn(27,y,87,ws(slots[j]),lit,c))sel=j;
+ txt(120,y,67,v[at(j,TYPE)]>=4&&!atomic_load(&media[j])?L"No file":ws(osc[int(v[at(j,TYPE)])]),quiet);
+ if(btn(187,y,30,L"M",v[at(j,MUTE)],gold))put(at(j,MUTE),!v[at(j,MUTE)]);
+ if(btn(221,y,30,L"S",v[SOLO]==j+1))put(SOLO,v[SOLO]==j+1?0:j+1);
+ toggle(255,y,32,at(j,LOCK),L"L");}
+ rect(313,54,325,363,panel);txt(328,62,120,L"运动轨迹",mint,1);
+ if(btn(462,62,105,ws(motion[int(v[PATH])]))){int k=menu(motion,8,int(v[PATH]));if(k>=0)put(PATH,k);}
+ toggle(573,62,51,REV,L"反向");
+ rect(329,99,293,168,bg);for(int i=-2;i<=2;i++){rect(475+65*i,100,1,165,cell);rect(329,183+36*i,293,1,cell);}
+ auto point=[&](double t){auto b=route(v,t);return POINT{LONG(475+132*b.x),LONG(183-74*b.y)};};
+ auto last=route(v,0);for(int k=1;k<=160;k++){auto p=route(v,k/160.);
+ double dx=(p.x-last.x)*132,dy=(p.y-last.y)*74;
+ int n=max(1,int(ceil(max(abs(dx),abs(dy)))));
+ for(int b=0;b<n;b++)item(474+132*last.x+dx*b/n,182-74*last.y-dy*b/n,2,2,mint);
+ last=p;}
+ rect(471,179,9,9,white);auto ap=point(head<0?0:head.load());rect(ap.x-5,ap.y-5,11,11,gold);
+ if(v[PATH]==7){for(int k=0;k<5;k++){int x=475+132*v[XY+2*k],y=183-74*v[XY+2*k];rect(x-5,y-5,10,10,mint);if(hot(x-10,y-10,20,20))node=k;}
+ if(mx!=-1&&node>=0){put(XY+node*2,(mx-475)/132.);put(XY+node*2+1,(183-my)/74.);}}
+ slider(329,276,138,TIME);slider(483,276,138,RANGE);slider(329,321,138,CLOSEST);slider(483,321,138,DOP);slider(329,366,138,PAN);slider(483,366,138,AIR);
+ rect(650,54,284,363,panel);txt(664,62,130,L"编辑   "+ws(slots[sel]),mint,1);
+ int i=at(sel,0);if(btn(800,62,119,ws(osc[int(v[i])])+L"  +")){int k=menu(osc,6,int(v[i]));if(k>=0)put(i,k);}
+ if(btn(664,99,93,L"载入 WAV")&&!v[i+LOCK])file(0);
+ toggle(762,99,74,i+FLIP,L"反向");if(btn(841,99,78,L"随机")){vary(v,seed,sel);apply(v);}
+ wstring path=bank.path[sel];txt(664,128,256,path.empty()?L"可加入波形选区":path.substr(path.find_last_of(L"\\/")+1),quiet);
+ int items[]={VOL,KEY,SWEEP,CUT,ATT,DEC,SUS,REL,GR,OFFSET,POS,RES};
+ for(int k=0;k<12;k++)slider(664+(k%2)*133,152+k/2*43,121,i+items[k]);
+ rect(16,429,918,113,panel);txt(29,437,215,L"时间线",gold,1);
+ txt(237,437,475,L"拖动标记调整时间，灰色表示静音",quiet);
+ toggle(773,437,146,LOCKPATH,L"锁定轨迹");
+ for(int k=0;k<=10;k++)rect(39+87*k,470,1,60,cell);
+ rect(39,498,870,2,quiet);
+ for(int j=4;j<8;j++){int p=at(j,POS),x=39+int(870*v[p]/100),y=j%2?504:470;COLORREF c=v[at(j,MUTE)]?quiet:gold;rect(x,475,2,49,c);int left=clamp(x-24,25,874);if(btn(left,y,49,ws(slots[j]),true,c)){sel=j;grab=j;}}
+ if(mx!=-1&&grab>=4)put(at(grab,POS),(mx-39)*100./870);
+ if(head>=0)rect(39+int(870*head),468,2,64,mint);
+ rect(16,554,918,63,panel);
+ if(btn(28,573,127,L"清空此层")&&!v[i+LOCK]){setAudio(sel,{},L"");put(i,0);put(i+MUTE,1);notice=L"Layer cleared and muted.";}
+ if(btn(171,573,142,L"停止试听"))request=3;
+ slider(333,562,148,LEVEL);txt(490,572,56,L"峰值",quiet);
+ rect(550,580,237,10,cell);double a=meter.load();rect(550,580,int(237*sat(1+log10(max(a,1e-6))/3)),10,a>=1?gold:mint);
+ if(btn(803,573,116,L"打开目录"))request=4;
+
+}
+
+struct Job{Params v;array<Audio,8>a;U seed;int count;};
+extern "C" {
+Studio* okw_new(){try{return new Studio;}catch(...){return nullptr;}}
+void okw_free(Studio*s){delete s;}
+int okw_sel(Studio*s){return s->sel;}
+bool okw_locked(Studio*s,int j){return s->par[at(j,LOCK)]>0;}
+void okw_busy(Studio*s,int i){s->progress=i;}
+void okw_reset(Studio*s){s->head=-1;s->meter=0;}
+void okw_peak(Studio*s,float pk,float t){s->meter=pk;s->head=t;}
+Audio* okw_read(const wchar_t*p){try{auto a=readwav(p);return a?new Audio(a):nullptr;}catch(...){return nullptr;}}
+void okw_release(Audio*a){delete a;}
+void okw_put(Studio*s,Audio*a,int j,const wchar_t*p){s->setAudio(j,*a,p);s->put(at(j,TYPE),4);s->put(at(j,MUTE),0);s->notice=L"Sample loaded. Select Grain to turn it into a texture.";}
+Job* okw_snapshot(Studio*s,int preview){
+ try{
+ auto v=s->snap();bool any=false;
+ for(int j=0;j<8;j++)if(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1)){
+ if(v[at(j,TYPE)]>=4&&!s->media[j])return nullptr;any=true;}
+ if(!any)return nullptr;
+ auto a=new Job{v,s->samples(),s->seed,preview?1:s->batch};if(!preview)noise(s->seed);return a;
+ }catch(...){return nullptr;}}
+int okw_render(Job*j,const wchar_t*path){
+ unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed);return temp.progress==100?j->count:0;}catch(...){return 0;}}
+void okw_dropjob(Job*j){delete j;}
+void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
+ s->sel=1;int ty=(int)s->par[at(1,TYPE)];okw_put(s,a,1,p);if(ty==5)s->put(at(1,TYPE),5);
+ if(first){
+ for(int j=0;j<8;j++)s->put(at(j,MUTE),j!=1);
+ s->put(SOLO,0);s->put(at(1,CUT),18000);s->put(at(1,VOL),0);
+ s->put(at(1,SWEEP),-9);s->put(at(1,ATT),22);s->put(at(1,REL),40);
+ s->put(at(1,TYPE),5);
+ }
+ s->notice=L"";
+}
+int okw_draw(Studio*s,HWND owner,int op,int x,int y,const Item**out,int*count){
+ try{
+ s->wnd=owner;s->request=0;
+ if(op==3){s->grab=0;s->node=-1;s->drag=-1;}
+ if(op==1||op==2)s->draw(nullptr,x,y,op==1);
+ s->items.clear();s->draw(nullptr);
+ *out=s->items.data();*count=(int)s->items.size();return s->request;
+ }catch(...){return -1;}
+}
+}

@@ -1,0 +1,47 @@
+{
+  "language": "system",
+  "appearance": {
+    "font_family": "",
+    "text_colors": {},
+    "presets": []
+  },
+  "active_database": null,
+  "audition_play_on_single_click": true,
+  "play_history_limit": 5000,
+  "show_album_artwork": true,
+  "pregenerate_list_waveforms": true,
+  "hold_list_waveform_batches_after_audition": false,
+  "max_search_tasks": 30,
+  "search_scope": "all",
+  "audio_table": {
+    "waveform_seek_enabled": true,
+    "tint_played_waveforms": true,
+    "name_width": 360.0,
+    "duration_width": 80.0,
+    "format_width": 100.0,
+    "channels_width": 64.0,
+    "tags_width": 160.0,
+    "order_by": "relevance",
+    "descending": false,
+    "pagination_enabled": false,
+    "page_size": 200
+  },
+  "window_layout": {
+    "folder_auto_expand": true,
+    "sidebar_visible": true
+  },
+  "playback": {
+    "backend": "wasapi",
+    "device_id": null,
+    "buffer_frames": 0,
+    "output_pair": 0,
+    "source_pair": 0,
+    "volume": 0.8,
+    "rate_policy": "device_default"
+  },
+  "allowed_scan_roots": [],
+  "data_source": {
+    "mode": "local",
+    "server_url": ""
+  }
+}

@@ -1,0 +1,56 @@
+/target/
+/target-debug/
+/.audiolib-target-init.lock
+/dist/
+/local_release/
+/local_release.rar
+/beta_release/
+/release-upload/
+/tools/.build-tools/
+/tools/build-portable-local.cmd
+/tools/run-latest-local.cmd
+/.rust-validation/
+
+# User libraries, source audio fixtures, and generated runtime state.
+/data/
+/test_audiolib/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+/logs/
+**/recovery/server-metadata/
+/.audiolib-user/
+*.log
+/config/audiolib_config.yaml
+/nul
+
+# Local-only CLI location from an explicitly bound Agent Skill.
+**/audiolib-explorer/local-cli.json
+
+# Ignore legacy Python caches and local editor state.
+__pycache__/
+*.py[cod]
+/.pytest_cache/
+/.venv/
+/venv/
+/.claude/settings.local.json
+.env
+.env.*
+!.env.example
+
+
+# Generated validation reports (written by tools/validate-*.ps1; not tracked).
+/doc/Rust_*.json
+/doc/Rust_*.txt
+tmp/
+
+/tools/reaper/dock/*.dll
+/tools/reaper/dock/*.obj
+/tools/reaper/dock/*.lib
+/tools/reaper/dock/*.exe
+/tools/reaper/dock/*.exp
+/OKSoundVault-v*-win-x64-portable.zip
+/OKSoundVault-v*-source.zip
+/OKSoundVault-*-source.zip

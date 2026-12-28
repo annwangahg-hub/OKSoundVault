@@ -1,0 +1,47 @@
+[package]
+name = "audiolib-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["playback"]
+# Audio output (device I/O + audition time-stretch). Headless users (the server) opt out.
+playback = ["dep:cpal", "dep:soundtouch-ffi"]
+asio = ["playback", "cpal/asio", "audiolib-windows/asio"]
+
+[[example]]
+name = "audio-smoke"
+required-features = ["playback"]
+
+[[example]]
+name = "seek-loopback"
+required-features = ["playback"]
+
+[[example]]
+name = "first-sound-loopback"
+required-features = ["playback"]
+
+[dependencies]
+audiolib-core = { path = "../audiolib-core" }
+audiolib-windows = { path = "../audiolib-windows" }
+cpal = { workspace = true, optional = true }
+symphonia.workspace = true
+rubato.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustfft = "6.4"
+audioadapter-buffers = "5.2"
+soundtouch-ffi = { version = "=0.4.1", features = ["bundled"], optional = true }
+roxmltree = "=0.21.1"
+encoding_rs = "0.8.35"
+blowfish = "=0.9.1"
+base64 = "=0.23.1"
+flate2.workspace = true
+zstd = "0.13"
+
+# Already shipped by the TLS stack. Legacy SHA-1 only addresses Cockos cache names.
+ring = "0.17"
+tempfile.workspace = true
+
