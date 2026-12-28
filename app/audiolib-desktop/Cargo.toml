@@ -1,7 +1,7 @@
 [package]
 autobins = false
 name = "audiolib-desktop"
-version = "1.0.32"
+version = "1.0.33"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

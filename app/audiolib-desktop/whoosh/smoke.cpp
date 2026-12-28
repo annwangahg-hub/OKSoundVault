@@ -276,7 +276,47 @@ void testAdvanced(){
  puts("Sample bank audition and 2-1-2 sequence PASS");
  puts("Adaptive material, Character, mix norm, speed, grains, hit, banks and UI PASS");
 }
+void testAccents(){
+ using namespace whoosh_print;
+ auto v=defaults();v[at(1,TYPE)]=8;v[at(1,MUTE)]=0;v[SOLO]=2;v[CHARACTER]=50;
+ assert(accentsEnabled(v));v[SOLO]=1;assert(!accentsEnabled(v));
+ v[SOLO]=0;v[CHARACTER]=100;assert(!accentsEnabled(v));
+ for(int n:{1,48,3600,34560}){
+  Track z(n);Accents layers;
+  makeAccents(z,layers,.48,1.);
+  assert(peakOf(layers[0])==0&&peakOf(layers[1])==0);
+  U seed=25;
+  for(auto&f:z)f.l=f.r=.25*noise(seed);
+  makeAccents(z,layers,.48,1.);
+  for(auto&layer:layers){
+   assert(layer.size()==z.size());
+   for(auto f:layer)assert(isfinite(f.l)&&f.l==f.r);
+   if(n>1000)assert(peakOf(layer)>0);
+  }
+ }
+ puts("AirRip and Impact: routing, silence, mono and short renders PASS");
+}
+void testReference(){
+ Studio s;
+ auto audio=make_shared<Sample>();audio->hz=48000;
+ audio->v.resize(48000);
+ assert(!s.useGuide(audio,L"empty"));
+ for(int peak:{13440,34560}){
+  for(int k=0;k<48000;k++)audio->v[k]=float(sin(tau*k/80)*exp(-pow((k-peak)/3300.,2)));
+  okw_follow(&s,&audio,L"synthetic.wav",1);s.powerPass();
+  assert(s.useGuide(audio,L"test"));
+  auto v=s.effective();
+  assert(abs(v[PASSAT]*.01-peak/48000.)<.02&&lengthMs(v)==1000);
+  s.put(SYNCFRAME,1);s.put(FRAMERATE,24);s.put(FRAMECOUNT,12);
+  assert(lengthMs(s.effective())==500);s.put(SYNCFRAME,0);
+  unique_ptr<Job> j(okw_snapshot(&s,1));s.guide.reset();assert(j&&j->guide);
+  assert(lengthMs(s.effective())==720);
+ }
+ puts("Reference time, sync priority, immutable snapshot and clearing PASS");
+}
 int main(){
+ testReference();
+ testAccents();
  testAdvanced();
  testPrintCeiling();
  testPowerPass();

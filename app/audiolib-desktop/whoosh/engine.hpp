@@ -364,7 +364,9 @@ void polish(Sample&src,U seed,double abstract){
  const int size=int(src.v.size()),hop=block/4;
  vector<double> window(block);
  for(int k=0;k<block;k++)window[k]=.5-.5*cos(tau*k/block);
+ vector<vector<float>> masks;
  auto channel=[&](vector<float>&samples){
+  int frame=0;
   if(samples.empty())return;
   U state=seed;
   vector<float> out(size);
@@ -373,12 +375,38 @@ void polish(Sample&src,U seed,double abstract){
    for(int k=0;k<block;k++)a[k]=(t+k>=0&&t+k<size)?samples[t+k]*window[k]:0.;
    fft(a,false);
    a[0]=a[block/2]=0.;
+   if(&samples==&src.v){
+    vector<Bin> side(block);
+    if(!src.side.empty()){
+     for(int k=0;k<block;k++)if(t+k>=0&&t+k<size)side[k]=src.side[t+k]*window[k];
+     fft(side,false);
+    }
+    vector<double> prefix(block/2+1);
+    for(int k=0;k<block/2;k++)prefix[k+1]=prefix[k]+norm(a[k])+norm(side[k]);
+    vector<float> mask(block/2,1);
+    for(int k=170;k<1620;k++){
+     int r=max(18,k/22);
+     double core=(prefix[k+3]-prefix[k-2])/5;
+     double bed=(prefix[k+r]-prefix[k+6]+prefix[k-5]-prefix[k-r])/(2*r-11);
+     double db=10*log10((core+1e-16)/(max(0.,bed)+1e-16));
+     double strength=sat((k-170)/140.)*sat((1620-k)/340.);
+     mask[k]=float(pow(10.,-strength*clamp(.55*(db-6.),0.,4.)/20.));
+    }
+    masks.push_back(std::move(mask));
+   }
+   const float* trim=masks[frame++].data();
    for(int k=1;k<block/2;k++){
     double hz=k*48000./block;
     double hp=1./sqrt(1.+pow(59./hz,6));
     double lp=1./sqrt(1.+pow(hz/9200.,6));
     auto phase=polar(hp*lp*pow(hz/1000.,.58*abstract),noise(state)*tau*.5);
-    a[k]*=phase;a[block-k]=conj(a[k]);
+    {
+     // Keep a coherent component strongest in the presence band.
+     double u=log2(hz/1800.)/1.7;
+     double direct=(.22+.57*exp(-.5*u*u))*(1.-abstract);
+     phase=sqrt(1.-direct*direct)*phase+Bin(.7*direct*hp*lp,0.);
+    }
+    phase*=double(trim[k]);a[k]*=phase;a[block-k]=conj(a[k]);
    }
    fft(a,true);
    for(int k=max(0,-t);k<min(block,size-t);k++)
@@ -390,7 +418,7 @@ void polish(Sample&src,U seed,double abstract){
  channel(src.v);channel(src.side);
 }
 }
-Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abstraction){
+Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abstraction,double continuity=0.){
  auto y=make_shared<Sample>();y->hz=48000;y->v.resize(count);
  if(!w.side.empty())y->side.resize(count);
  int len=end-first;
@@ -402,22 +430,47 @@ Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abst
  if(peak<1e-12)return y;
  vector<int> usable;
  for(int i=0;i<int(env.size());++i)if(env[i]>peak*.0005)usable.push_back(i);
+ // Reduce isolated impacts. Keep short recordings and sustained notes intact.
+ vector<double> clean(env.size(),1.);
+ if(env.size()>=12){
+  for(int i=3;i+3<int(env.size());i++){
+   double bed=(env[i-3]+env[i-2]+env[i+2]+env[i+3])*.25;
+   double jump=env[i]/(bed+peak*.0001);
+   clean[i]=max(.32,sqrt(3.5/max(jump,3.5)));
+  }
+ }
  // Overlap independent reads. Use a common offset and rate for L and R.
- for(int layer=0;layer<12;++layer){
+ const int voices=12-int(round(8*continuity));
+ const int grainLimit=int(9200+18300*continuity);
+ for(int layer=0;layer<voices;++layer){
   double speed=(.72+.62*(noise(seed)+1))*w.hz/48000.;
 
-  int n=max(8,min(12480,int((len-1)/speed)));
+  int n=max(8,min(grainLimit,int((len-1)/speed)));
   double sign=noise(seed)<0?-1.:1.;
   for(int t=-int(n*(noise(seed)+1)*.5);t<count;t+=n){
    int pos=usable[(seed>>5)%usable.size()]*hop;
    noise(seed);
+   if(len>n*speed){
+    int center=pos/hop;
+    auto score=[&](int i){
+     double e=0.;
+     for(int j=max(0,i-3);j<=min(i+3,int(env.size())-1);j++)
+      e+=clean[j]*clean[j]*min(1.,env[j]/(.018*peak));
+     return e-.28*abs(i-center);
+    };
+    int best=center;
+    for(int i=max(0,center-7);i<=min(center+7,int(env.size())-1);i++)
+     if(score(i)>score(best))best=i;
+    if(score(center)<1.8 && score(best)>score(center)+1.5)pos=best*hop;
+   }
    double start=clamp(pos-.5*n*speed,0.,max(0.,len-1.-(n-1)*speed));
    for(int k=max(0,-t);k<n&&k+t<count;k++){
     double r=start+((layer&1)?k:n-1-k)*speed;
     if(r>=len-1)continue;
     double h=max(0.,r/hop-.5);int m=int(h);
     double e=env[m]+(h-m)*(env[min(m+1,int(env.size()-1))]-env[m]);
-    double amp=sign*(1.-cos(tau*k/n))/sqrt(e+.009*peak);
+    double amp=sign*sqrt(12./voices)*(1.-cos(tau*k/n))/sqrt(e+.009*peak);
+    amp*=clean[m]+(h-m)*(clean[min(m+1,int(env.size()-1))]-clean[m]);
     double side=0;
     double mid=sampleAt(w,first+r,speed,first,end,&side);
     y->v[t+k]+=float(amp*mid);
@@ -426,6 +479,28 @@ Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abst
   }
  }
  pass_detail::polish(*y,seed,abstraction);
+ // Preserve one uninterrupted forward read through the pass, no retrigger.
+ if(continuity>.02){
+  double step=w.hz/48000.;
+  int run=min(count,int((len-1)/step));
+  if(run>64){
+   int span=max(1,int(run*step/hop)),best=0;double sum=0,highest=-1;
+   for(int i=0;i<int(env.size());++i){
+    auto rank=[&](int k){return clean[k]*min(1.,env[k]/(.035*peak));};
+    sum+=rank(i);if(i>=span)sum-=rank(i-span);
+    if(sum>highest){highest=sum;best=max(0,i-span+1);}
+   }
+   int out=(count-run)/2;
+   for(int k=0;k<run;k++){
+    double r=best*hop+k*step;if(r>=len-1)break;
+    double wgt=continuity*min({1.,k/(.18*run),(run-1-k)/(.18*run)});
+    double side=0,mid=sampleAt(w,first+r,step,first,end,&side);
+    double g=wgt*1.8/sqrt(peak);
+    y->v[out+k]=float((1-.32*wgt)*y->v[out+k]+g*mid);
+    if(!w.side.empty())y->side[out+k]=float((1-.32*wgt)*y->side[out+k]+g*side);
+   }
+  }
+ }
  return y;
 }
 struct PassFilter{
@@ -495,17 +570,43 @@ struct Rush{
  }
  PassFilter body,cut,air;double e0=.18,e1=.02,e2=.002;
  double run(double x,double time,double rate){
-  double move=.5+.5*tanh(time/.057);
-  double bass=body.run(x,(194-133*move)*bassScale,rate);
-  double edge=cut.run(x,(1450-1160*move)*midScale,rate);
-  double top=air.run(x,(5700-4100*move)*topScale,rate);
+  // Shared pass clock, separate spectral trajectories. Mid and side stay linked.
+  double lowTime=.5+.5*tanh((time-.009)/.076);
+  double midTime=.5+.5*tanh(time/.043);
+  double airTime=.5+.5*tanh((time+.013)/.032);
+  double lowFocus=exp(-pow((time-.006)/.052,2));
+  double midFocus=exp(-pow(time/.034,2));
+  double airFocus=exp(-pow((time+.012)/.039,2));
+  double lowGain=.82+.38*lowFocus;
+  double midGain=.91+.25*midFocus;
+  double airGain=.84+.23*airFocus-.29*airTime;
+  double bass=body.run(x,(194-133*lowTime)*bassScale,rate);
+  double edge=cut.run(x,(1450-1160*midTime)*midScale,rate);
+  double top=air.run(x,(5700-4100*airTime)*topScale,rate);
   double follow=1.-exp(-34./rate);
   e0+=follow*(bass*bass-e0);e1+=follow*(edge*edge-e1);e2+=follow*(top*top-e2);
-  double v=.225*weight*bass/sqrt(e0+1.)+.155*edge/sqrt(e1+.018)+.105*sharp*top/sqrt(e2+.00065);
+  double v=.225*lowGain*weight*bass/sqrt(e0+1.)+.155*midGain*edge/sqrt(e1+.018)+.105*airGain*sharp*top/sqrt(e2+.00065);
   return v*1.65;
  }
 };
 struct Voice{
+ bool fastPass=false;
+ Point motion(double t)const{
+  if(!fastPass||v[PATH]!=0)return route(v,t);
+  // Monotone log warp with a common derivative at closest approach.
+  double p=v[PASSAT]*.01,span=t<p?p:1-p;
+  double u=(t-p)/span;
+  double speed=1.22-.007*v[BEND];
+  double k=2*span*speed;
+  double x=u*k/(1.+(k-1.)*abs(u));
+  return {v[REV]?-x:x,0.};
+ }
+ double rateAt(double speed)const{
+  if(!fastPass)return dopplerRatio(speed,v[DOP]);
+  // Compress extreme velocities smoothly before the sonic singularity.
+  double beta=.80*tanh(speed/274.4);
+  return exp(clamp(-log1p(beta)*v[DOP]*.01,-.96,.96));
+ }
  Rush rush[8][2]{};
  vector<MicroTake> subtle;
  void prepareBatch(U&seed){
@@ -561,7 +662,8 @@ struct Voice{
  drive=pow(10.,v[DRIVEAMT]/20);limit=pow(10.,v[CEILING]/20);
  for(int j=0;j<8;j++){post[j]=PostChannel{};if(v[DLYMIX]>0)post[j].ring.resize(int(.35*sr)+4);
  U z=U(v[SEED])+j*374983u;noise(z);hitPitch[j]=j>=4&&!v[at(j,LOCK)]?noise(z)*v[IMPACTDETUNE]:0;}
- n=0;last=distance(route(v,0));ratio=1;
+ fastPass=v[at(1,TYPE)]==8&&v[CHARACTER]<100&&!v[at(1,MUTE)]&&enabled(1);
+ n=0;last=distance(motion(0));ratio=1;
  for(int j=0;j<8;j++){u[j]={};rush[j][0]={};rush[j][1]={};u[j].seed=U(v[SEED])+j*3571;}
  // Align the energy of a single uninterrupted take to the pass marker.
  for(int j=0;j<8;j++)if(a[j]&&!v[at(j,MUTE)]&&enabled(j)&&v[at(j,TYPE)]>=6){
@@ -573,8 +675,8 @@ struct Voice{
  if(l[TYPE]==8&&v[CHARACTER]>=100)l[TYPE]=6;
  bool power=l[TYPE]==8,fit=l[TYPE]==7||power;
  for(int k=0;k<(fit?total:total*v[PASSAT]*.01);k++){
- double t=double(k)/total,d=distance(route(v,t));
- r+=min(1.,380/sr)*(dopplerRatio((d-prev)*sr,v[DOP])-r);prev=d;
+ double t=double(k)/total,d=distance(motion(t));
+ r+=min(1.,380/sr)*(rateAt((d-prev)*sr)-r);prev=d;
  
  double q=(t-begin)/dur;if(q<0||q>=1)continue;
  elapsed+=exp2((l[KEY]+hitPitch[j]+l[SWEEP]*(l[FLIP]?.5-q:q-.5))/12)*(j>=4&&v[DIRECTBUS]?1.:r)*(power?48000.:w.hz)/sr;
@@ -587,8 +689,10 @@ struct Voice{
  if(l[FLIP])end-=off;else start+=off;
  if(elapsed>16000000.)throw length_error("fit buffer");
  int frames=max(1,int(ceil(elapsed)));
+ double continuity=0.;
  if(power){
   Material m=v[ADAPT]?analyse(w,start,end):Material{};
+  if(v[ADAPT])continuity=sat(.93-2.4*m.attacks-.038*max(0.,m.dynamics-11.)-.6*m.tonality)*sat(.02*v[CHARACTER]);
   for(auto&filter:rush[j])filter.tune(m,v);
   if(v[ADAPT])widthScale[j]=.44+.48*m.width;
   if(v[CHARACTER]>50){
@@ -598,14 +702,14 @@ struct Voice{
    dryFirst[j]=start;dryEnd[j]=end;
   }
  }
- a[j]=power?powerTexture(w,start,end,frames,u[j].seed,max(0.,1.-.02*v[CHARACTER])):fitTime(w,start,end,frames);
+ a[j]=power?powerTexture(w,start,end,frames,u[j].seed,max(0.,1.-.02*v[CHARACTER]),continuity):fitTime(w,start,end,frames);
  v[grain(j,SCANSTART)]=0;v[grain(j,SCANEND)]=100;v[at(j,OFFSET)]=0;
  }else u[j].origin=(l[FLIP]?1-pivot:pivot)*span-elapsed;
  }}
  Frame next(Frame*stems=nullptr){
  Frame o;if(n>=total)return o;Frame raw[8]{};double t=double(n)/total;
- auto b=route(v,t);double d=distance(b),speed=(d-last)*sr;last=d;
- ratio+=min(1.,380/sr)*(dopplerRatio(speed,v[DOP])-ratio);
+ auto b=motion(t);double d=distance(b),speed=(d-last)*sr;last=d;
+ ratio+=min(1.,380/sr)*(rateAt(speed)-ratio);
  double pan=clamp(b.x*v[RANGE]/d*v[PAN]*.01,-1.,1.);
  double radius=v[CLOSEST]+.5;
  updateMix(t);
@@ -717,6 +821,11 @@ struct Voice{
  }
  if(!subtle.empty()&&!l[LOCK])subtle[j].apply(sig,side);
  double cut=min(sr*.44,l[CUT]*((ty==0||ty==3)?pitch:1)/(1+.0016*v[AIR]*(direct?0:d-v[CLOSEST])));
+ if(ty==8&&!direct){
+  double remoteness=sat(1.-radius/(d+.5));
+  cut*=exp(-remoteness*remoteness*(.0055+.0015*tanh(speed/12.))*v[AIR]);
+  side*=1.12-.57*remoteness;
+ }
  double alpha=1-exp(-tau*cut/sr);z.lp+=alpha*(sig-z.lp);z.sideLP+=alpha*(side-z.sideLP);side=z.sideLP;
  double amp=env*pow(10.,l[VOL]/20)*(j<4&&v[BLEND]&&active>1?mixGain[j]*mixNorm:1.);
  if(v[curveBase(j)])amp*=curveGain(v,j,t);

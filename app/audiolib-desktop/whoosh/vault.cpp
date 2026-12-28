@@ -71,6 +71,25 @@ bool readExtra(FILE*f,Pools&pool){
 }
 
 struct Studio {
+ whoosh_print::Guide guide;
+ wstring guideLabel,guideError;
+ bool useGuide(Audio clip,const wstring& label){
+  auto g=make_shared<whoosh_print::Gesture>();
+  if(!clip||!g->measure(int(clip->v.size()),clip->hz,[&](int k){
+   double m=clip->v[k],d=clip->side.empty()?0:clip->side[k];return Frame{m-d,m+d};
+  })){
+   guideError=L"未切换 · 请选择 80–4000 ms 的非静音 WAV";return false;
+  }
+  guide=g;guideLabel=label;guideError.clear();return true;
+ }
+ Params effective(){
+  auto v=snap();
+  if(guide&&whoosh_print::accentsEnabled(v)){
+   if(!v[SYNCFRAME]&&!v[SYNCBEAT]){v[TIME]=guide->duration;v[SPEEDP]=100;}
+   v[PASSAT]=guide->pass*100.;
+  }
+  return v;
+ }
  Pools pool;int advanced=-1;wstring poolInfo;
  vector<Item> items;
  void item(float x,float y,float w,float h,COLORREF c,int style=-1,int align=0,const wchar_t*t=L""){
@@ -116,13 +135,16 @@ struct Studio {
  for(int j=0;j<8;j++){auto a=readwav(b.path[j]);if(*b.path[j]&&!a)missing++;setAudio(j,a,b.path[j]);put(adv(j,CURRENT),b.p[adv(j,CURRENT)]);}
  for(int j:{0,2,3})if(media[1]&&wcscmp(bank.path[j],bank.path[1])==0)media[j]=media[1];
  notice=missing?L"Missing WAV files. Select the marked layer and reload.":L"Session restored";return true;}
- void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={}){
+ void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={},whoosh_print::Guide reference={}){
  try{
  FILE*r=_wfopen((dir+L"\\Whoosh.rpp").c_str(),L"wbx");if(!r){progress=-2;return;}
  fprintf(r,"<REAPER_PROJECT 0.1 \"7.45/win64\" 0\n SAMPLERATE 48000 0 0\n");bool ok=true;
- for(int j=0;j<8;j++)if(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1)){
- fprintf(r," <TRACK\n NAME \"OK %s\"\n",slots[j]);for(int i=0;i<count;i++){
- fprintf(r,"  <ITEM\n   POSITION %.9f\n   LENGTH %.9f\n   LOOP 0\n   FADEIN 1 0 0 1 0 0 0\n   FADEOUT 1 0 0 1 0 0 0\n   NAME \"%02d %s\"\n   <SOURCE WAVE\n    FILE \"%02d_%s.wav\"\n   >\n  >\n",i*(lengthMs(v)*.001+.25),lengthMs(v)*.001,i+1,slots[j],i+1,slots[j]);}fprintf(r," >\n");}
+ const bool accents=whoosh_print::accentsEnabled(v);
+ const char* names[]={"AirRip","Impact","Edge"};
+ for(int j=0;j<(accents?11:8);j++)if(j>=8||(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1))){
+ const char* name=j<8?slots[j]:names[j-8];
+ fprintf(r," <TRACK\n NAME \"OK %s\"\n",name);for(int i=0;i<count;i++){
+ fprintf(r,"  <ITEM\n   POSITION %.9f\n   LENGTH %.9f\n   LOOP 0\n   FADEIN 1 0 0 1 0 0 0\n   FADEOUT 1 0 0 1 0 0 0\n   NAME \"%02d %s\"\n   <SOURCE WAVE\n    FILE \"%02d_%s.wav\"\n   >\n  >\n",i*(lengthMs(v)*.001+.25),lengthMs(v)*.001,i+1,name,i+1,name);}fprintf(r," >\n");}
  fprintf(r,">\n");ok=!ferror(r);if(fclose(r))ok=false;
  Choices choices;choices.paths=banks;U selectSeed=randseed^0x33b57c11u;
  for(int i=0;i<count&&ok;i++){
@@ -146,7 +168,14 @@ struct Studio {
   Frame stems[8]{};z.next(stems);
   for(int j=0;j<8;j++)if(w[j].f)tracks[j][n]=stems[j];
  }
- if(ok)whoosh_print::finish(tracks,pv);
+ whoosh_print::Accents extra;
+ if(ok)whoosh_print::finish(tracks,pv,accents?&extra:nullptr,reference);
+ if(accents)for(int k=0;k<3&&ok;k++){
+  Writer layer;string nm=names[k];
+  if(extra[k].size()!=tracks[8].size()||!layer.open(prefix+wstring(nm.begin(),nm.end())+L".wav",z.total)){ok=false;break;}
+  for(auto f:extra[k])if(!layer.write(f)){ok=false;break;}
+  if(!layer.close())ok=false;
+ }
  for(int j=0;j<9&&ok;j++)if(w[j].f){
   for(auto f:tracks[j])if(!w[j].write(f)){ok=false;break;}
  }
@@ -367,8 +396,28 @@ void Studio::draw(HDC h,int mx,int my,bool click){
    knob(0,0,CHARACTER,L"Character · 原声保留");knob(1,0,FORCE,L"过点力度");
    knob(0,1,WEIGHT,L"低频重量");knob(1,1,SHARP,L"高频锐度");
    hint(253,L"仅作用于重型掠过层   ·   0 重塑纹理     50 Dynamic Clean     100 原声运动");
-   hint(296,L"自适应按每次取样的频谱、瞬态、动态和立体声宽度调整处理");
-   hint(342,v[at(1,TYPE)]==8?L"当前已启用重型掠过":L"先为第二层载入 WAV，再点左上方的重型掠过");
+   if(btn(330,285,190,L"载入参考 WAV")){
+    wchar_t buf[32768]={};OPENFILENAMEW of{sizeof(of)};of.hwndOwner=wnd;of.lpstrFile=buf;
+    of.nMaxFile=32768;of.lpstrFilter=L"WAV\0*.wav\0\0";of.Flags=OFN_FILEMUSTEXIST|OFN_EXPLORER|OFN_NOCHANGEDIR;
+    if(GetOpenFileNameW(&of)){
+     wstring path=buf;
+     if(useGuide(readwav(buf),path.substr(path.find_last_of(L"\\/")+1))&&media[1]&&whoosh_print::accentsEnabled(v))request=7;
+    }
+   }
+   if(btn(529,285,195,L"当前 Body 作参考")){
+    if(useGuide(media[1],L"Body")&&whoosh_print::accentsEnabled(v))request=7;
+   }
+   if(btn(734,285,176,L"清除参考",guide!=nullptr)){
+    guide.reset();guideLabel.clear();guideError.clear();if(media[1]&&whoosh_print::accentsEnabled(v))request=7;
+   }
+   if(guide){
+    auto m=effective();
+    hint(325,L"参考 · "+guideLabel.substr(0,20)+L"  "+to_wstring(int(guide->duration+.5))+L" ms   过点 "+to_wstring(int(guide->pass*100+.5))+L"%");
+    hint(360,!guideError.empty()?guideError:!whoosh_print::accentsEnabled(v)?L"选择重型掠过并启用 Body，原声保留需低于 100":L"本次匹配 · 输出 "+to_wstring(int(lengthMs(m)+.5))+L" ms · 帧或节拍同步优先");
+   }else{
+    hint(325,guideError.empty()?L"参考匹配 · 提取时长、过点、动态、音色变化和声像":guideError);
+    hint(360,L"重型掠过 · Body / Air Rip / Edge / Impact · 参考仅本次会话有效");
+   }
   }else if(advanced==1){
    const wchar_t*modes[]={L"固定",L"波形",L"随机"};
    for(int k=0;k<3;k++)if(btn(330+k*111,104,105,modes[k],v[BLEND]==k))put(BLEND,k);
@@ -536,7 +585,7 @@ void Studio::draw(HDC h,int mx,int my,bool click){
 
 }
 
-struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;};
+struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;whoosh_print::Guide guide;};
 extern "C" {
 Studio* okw_new(){try{return new Studio;}catch(...){return nullptr;}}
 void okw_free(Studio*s){delete s;}
@@ -555,15 +604,15 @@ void okw_release(Audio*a){delete a;}
 void okw_put(Studio*s,Audio*a,int j,const wchar_t*p){s->setAudio(j,*a,p);s->put(at(j,TYPE),4);s->put(at(j,MUTE),0);s->notice=L"Sample loaded. Select Grain to turn it into a texture.";}
 Job* okw_snapshot(Studio*s,int preview){
  try{
- auto v=s->snap();bool any=false;
+ auto v=s->effective();bool any=false;
  for(int j=0;j<8;j++)if(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1)){
  if(v[at(j,TYPE)]>=4&&!s->media[j]&&!v[adv(j,CURRENT)])return nullptr;any=true;}
  if(!any)return nullptr;
  if(preview)s->queued=v[PASSAT]*.01;
- auto a=new Job{v,s->samples(),s->seed,preview?1:s->batch,s->microBatch,s->pool};if(!preview)noise(s->seed);return a;
+ auto a=new Job{v,s->samples(),s->seed,preview?1:s->batch,s->microBatch,s->pool,s->guide};if(!preview)noise(s->seed);return a;
  }catch(...){return nullptr;}}
 int okw_render(Job*j,const wchar_t*path){
- unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks);return temp.progress==100?j->count:0;}catch(...){return 0;}}
+ unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks,j->guide);return temp.progress==100?j->count:0;}catch(...){return 0;}}
 void okw_dropjob(Job*j){delete j;}
 void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
  for(int j:{0,2,3})if(s->media[1]&&s->media[j]==s->media[1]&&!s->par[at(j,LOCK)])s->setAudio(j,*a,p);
