@@ -94,6 +94,23 @@ mod tests {
 pub(super) fn bind(ui: &super::AppWindow, path: PathBuf) {
     use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
     use std::{cell::RefCell, rc::Rc, time::Duration};
+    // The native editor keeps byte offsets for undo even after an external
+    // replacement. Keep whole field snapshots so removing a UTF-8 chip or
+    // recalling history never replays offsets into a different string.
+    let undo = RefCell::new((vec![ui.get_search_entry_text()], 0usize));
+    ui.on_entry_history(move |value, direction| {
+        let mut state = undo.borrow_mut();
+        let (values, pos) = &mut *state;
+        if values[*pos] != value {
+            values.truncate(*pos + 1);
+            values.push(value);
+            if values.len() > 64 { values.remove(0); }
+            *pos = values.len() - 1;
+        }
+        if direction < 0 { *pos = pos.saturating_sub(1); }
+        if direction > 0 { *pos = (*pos + 1).min(values.len() - 1); }
+        values[*pos].clone()
+    });
     let loaded = Recent::load(&path);
     ui.set_recent_save_error(loaded.is_err());
     let history = Rc::new(RefCell::new(loaded.unwrap_or_default()));

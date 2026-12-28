@@ -919,6 +919,8 @@ component VariationControl inherits Rectangle {
     in property <bool> busy;
     in property <bool> available;
     in-out property <int> count: 5;
+    in-out property <int> variant-mode;
+    in-out property <int> variant-strength: 65;
     callback generate();
     width: (root.compact ? 65px : 172px) * Theme.ui-scale;
     height: 24px * Theme.ui-scale;
@@ -930,8 +932,8 @@ component VariationControl inherits Rectangle {
             width: root.compact ? parent.width : 76px * Theme.ui-scale;
             enabled: root.busy || root.available;
             label: root.action;
-            hint: root.chinese ? "生成变体 WAV · 音高 ±1.5 st · 速度 ±5% · 增益 −2 至 0 dB" : "WAV variations · ±1.5 st · ±5% · −2 to 0 dB";
-            clicked => { if root.compact && !root.busy { options.show(); } else { root.generate(); } }
+            hint: root.chinese ? "选择变体模式与强度" : "Choose variation mode and intensity";
+            clicked => { if !root.busy { options.show(); } else { root.generate(); } }
             Text {
                 text: root.compact && !root.busy ? (root.chinese ? "变体 ×" : "Var ×") + root.count : root.action;
                 font-size: Theme.font(11); font-weight: 700;
@@ -947,18 +949,39 @@ component VariationControl inherits Rectangle {
     }
     options := PopupWindow {
         x: parent.width - self.width; y: parent.height + 4px;
-        width: 224px * Theme.ui-scale; height: 54px * Theme.ui-scale;
+        width: 320px * Theme.ui-scale; height: 166px * Theme.ui-scale;
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.panel; border-radius: 6px;
             border-color: Theme.strong-border; border-width: 1px;
-            HorizontalLayout {
+            VerticalLayout {
                 padding: 10px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+                HorizontalLayout {
+                    spacing: 4px;
+                    for title[i] in [root.chinese ? "自然" : "Natural", root.chinese ? "颗粒" : "Grains", root.chinese ? "混合" : "Hybrid", root.chinese ? "色彩" : "Color"]: ClassicTool {
+                        enabled: true; label: title;
+                        clicked => { root.variant-mode = i; }
+                        Text { text: title; font-size: Theme.font(12); font-weight: 700; color: root.variant-mode == i ? Theme.accent : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                Text {
+                    text: root.chinese ? ["保留起音 · 改变质感和共鸣","保留起音 · 交叉淡化重排颗粒","多选至少两条 · 融合主体与尾音","旧版 · 随机音高、速度与音色"][root.variant-mode]
+                        : ["Keep attack · vary texture","Keep attack · shuffle grains","Select 2+ clips · blend body and tail","Legacy · random pitch, rate and tone"][root.variant-mode];
+                    color: Theme.accent; font-size: Theme.font(11); vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    Text { text: root.chinese ? "强度 %" : "Strength %"; color: Theme.dim; vertical-alignment: center; }
+                    SpinBox { minimum: 0; maximum: 100; value <=> root.variant-strength; enabled: root.variant-mode != 3; }
+                }
+                HorizontalLayout {
+                spacing: 5px;
+                Text { text: root.chinese ? "数量" : "Count"; color: Theme.dim; vertical-alignment: center; }
                 SpinBox { minimum: 1; maximum: 100; value <=> root.count; accessible-label: "Variation count"; }
                 ClassicTool {
                     width: 92px * Theme.ui-scale; label: root.action; enabled: root.available;
                     clicked => { options.close(); root.generate(); }
                     Text { text: root.action; color: Theme.accent; font-size: Theme.font(12); horizontal-alignment: center; vertical-alignment: center; }
+                }
                 }
             }
         }
@@ -1409,6 +1432,8 @@ component ClassicAuditionPanel inherits Rectangle {
     in-out property <float> scroll: 0;
     in-out property <float> volume-db: -6.0;
     in-out property <int> variation-count: 5;
+    in-out property <int> variant-mode;
+    in-out property <int> variant-strength: 65;
     in property <bool> variation-busy;
     in property <bool> variation-available;
     callback generate-variations();
@@ -1601,7 +1626,7 @@ component ClassicAuditionPanel inherits Rectangle {
             VariationControl {
                 y: (parent.height - self.height) / 2;
                 compact: root.width < 1350px * Theme.ui-scale; chinese: root.chinese;
-                count <=> root.variation-count; busy: root.variation-busy;
+                count <=> root.variation-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; busy: root.variation-busy;
                 available: root.variation-available;
                 generate => { root.generate-variations(); }
             }
@@ -1834,6 +1859,8 @@ component WorkbenchAuditionPanel inherits Rectangle {
     in-out property <float> scroll: 0;
     in-out property <float> volume-db: -6.0;
     in-out property <int> variation-count: 5;
+    in-out property <int> variant-mode;
+    in-out property <int> variant-strength: 65;
     in property <bool> variation-busy;
     in property <bool> variation-available;
     callback generate-variations();
@@ -2088,7 +2115,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
             VariationControl {
                 y: (parent.height - self.height) / 2;
                 compact: true; chinese: root.chinese;
-                count <=> root.variation-count; busy: root.variation-busy;
+                count <=> root.variation-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; busy: root.variation-busy;
                 available: root.variation-available;
                 generate => { root.generate-variations(); }
             }
@@ -2549,6 +2576,8 @@ export component AuditionPanel inherits Rectangle {
     in-out property <float> scroll: 0;
     in-out property <float> volume-db: -6.0;
     in-out property <int> variation-count: 5;
+    in-out property <int> variant-mode;
+    in-out property <int> variant-strength: 65;
     in property <bool> variation-busy;
     in property <bool> variation-available;
     callback generate-variations();
@@ -2651,7 +2680,7 @@ export component AuditionPanel inherits Rectangle {
         volume-label: root.volume-label;
         scroll <=> root.scroll;
         volume-db <=> root.volume-db;
-        variation-count <=> root.variation-count; variation-busy: root.variation-busy;
+        variation-count <=> root.variation-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; variation-busy: root.variation-busy;
         variation-available: root.variation-available; generate-variations => { root.generate-variations(); } who-open: root.who-open; open-whoosh => {root.open-whoosh();} layer-open:root.layer-open;open-layer=>{root.open-layer();}
         pitch-text <=> root.pitch-text;
         rate-text <=> root.rate-text;
@@ -2742,7 +2771,7 @@ export component AuditionPanel inherits Rectangle {
         relink-enabled: root.relink-enabled;
         scroll <=> root.scroll;
         volume-db <=> root.volume-db;
-        variation-count <=> root.variation-count; variation-busy: root.variation-busy;
+        variation-count <=> root.variation-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; variation-busy: root.variation-busy;
         variation-available: root.variation-available; generate-variations => { root.generate-variations(); } who-open: root.who-open; open-whoosh => {root.open-whoosh();} layer-open:root.layer-open;open-layer=>{root.open-layer();}
         pitch-text <=> root.pitch-text;
         rate-text <=> root.rate-text;

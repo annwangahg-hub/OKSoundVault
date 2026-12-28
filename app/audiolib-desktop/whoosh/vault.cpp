@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "print_master.hpp"
 struct Bank {U magic=0x32574b4f;U count=N;Params p{};wchar_t path[8][1024]{};};
 struct Writer{
  FILE*f=nullptr;
@@ -11,21 +12,83 @@ struct Writer{
  ~Writer(){close();}
 };
 struct Item {float x,y,w,h;unsigned int color;int style,align;wchar_t text[160];};
+// Keep candidate paths in the preset. Decode a chosen WAV only on the render worker.
+using Pools=array<vector<wstring>,8>;
+struct Choices{
+ Pools paths;array<vector<int>,8> remaining;
+ int last[8]{};
+ int pick(const Params&v,int j,int take,U&seed){
+  int count=1+int(paths[j].size());
+  int start=min(count-1,int(v[adv(j,CURRENT)])),mode=int(v[adv(j,PICK)]);
+  if(!take||!mode||count==1||v[at(j,LOCK)])return last[j]=start;
+  noise(seed);
+  if(mode==1)return last[j]=(start+take)%count;
+  if(mode==2)return last[j]=(seed>>8)%count;
+  if(mode==3){
+   auto&bag=remaining[j];
+   if(bag.empty())for(int k=0;k<count;k++)if(take!=1||k!=start)bag.push_back(k);
+   int i=(seed>>8)%bag.size();
+   if(bag[i]==last[j]&&bag.size()>1)i=(i+1)%bag.size();
+   last[j]=bag[i];bag.erase(bag.begin()+i);return last[j];
+  }
+  double sum=0;for(int k=0;k<count;k++)sum+=v[adv(j,PROB+k)];
+  double target=(noise(seed)+1)*.5*sum;
+  for(int k=0;k<count;k++)if((target-=v[adv(j,PROB+k)])<0)return last[j]=k;
+  return last[j]=start;
+ }
+};
+void hitVariation(Params&v,U&seed){
+ for(int j=4;j<8;j++){
+  auto l=v.data()+at(j,0);
+  if(l[LOCK]||l[MUTE])continue;
+  double dt=noise(seed)*v[adv(j,HITMS)]*100/lengthMs(v);
+  l[POS]=clamp(l[POS]+dt,0.,99.);
+  l[KEY]=clamp(l[KEY]+noise(seed)*v[adv(j,HITST)],-24.,24.);
+  l[VOL]=clamp(l[VOL]+noise(seed)*v[adv(j,HITDB)],-60.,3.);
+ }
+}
+bool writeExtra(FILE*f,const Pools&pool){
+ for(auto&list:pool){
+  U count=U(list.size());if(count>11||fwrite(&count,4,1,f)!=1)return false;
+  for(auto&s:list){
+   U len=U(s.size());
+   if(!len||len>32767||fwrite(&len,4,1,f)!=1||fwrite(s.data(),2,len,f)!=len)return false;
+  }
+ }
+ return true;
+}
+bool readExtra(FILE*f,Pools&pool){
+ for(auto&list:pool){
+  U count;if(fread(&count,4,1,f)!=1||count>11)return false;
+  for(U i=0;i<count;i++){
+   U len;if(fread(&len,4,1,f)!=1||!len||len>32767)return false;
+   wstring path(len,0);
+   if(fread(path.data(),2,len,f)!=len||path.find(L'\0')!=wstring::npos)return false;
+   list.push_back(path);
+  }
+ }
+ return true;
+}
+
 struct Studio {
+ Pools pool;int advanced=-1;wstring poolInfo;
  vector<Item> items;
  void item(float x,float y,float w,float h,COLORREF c,int style=-1,int align=0,const wchar_t*t=L""){
  if(w<=0||h<=0)return;items.emplace_back();auto&r=items.back();r.x=x;r.y=y;r.w=w;r.h=h;r.color=c;r.style=style;r.align=align;wcsncpy_s(r.text,t,_TRUNCATE);}
 
  atomic<double> par[N]; array<Audio,8>media{};Bank bank;HWND wnd=nullptr;
  array<float,140> bins{};double seconds=0,marker=.5,queued=.5;bool trajectory=false;
- int page=6;bool repeat=false,autoHear=false;int profile=-1;
+ bool naturalSource=true,editingCurve=false;int handle=-1;
+ int page=6;bool repeat=false,autoHear=false,microBatch=true;int profile=-1;
  int sel=0,patch=0,drag=-1,node=-1,batch=1,grab=0,progress=-1,request=0;U seed=15717;
  atomic<float>head{-1},meter{0};wstring notice=L"Choose a layer, then use the waveform selection above.";wstring folder;
- Studio(){for(int i=0;i<N;i++)par[i]=info(i).def;}
+ Studio(){for(int i=0;i<N;i++)par[i]=info(i).def;par[ADAPT]=1;}
  void play(){request=1;}
  void exportFiles(){request=2;}
  void update(){}
- void setAudio(int j,Audio a,const wchar_t*p){seconds=0;media[j]=a;wcsncpy_s(bank.path[j],p,_TRUNCATE);}
+ void setAudio(int j,Audio a,const wchar_t*p){
+ if(bank.path[j]!=wstring(p))put(adv(j,CURRENT),0);
+ seconds=0;media[j]=a;wcsncpy_s(bank.path[j],p,_TRUNCATE);}
   Params snap(){Params v;for(int i=0;i<N;i++)v[i]=par[i].load();return v;}
  array<Audio,8> samples(){array<Audio,8>a;for(int j=0;j<8;j++)a[j]=atomic_load(&media[j]);return a;}
  void put(int i,double val,bool ui=true){
@@ -35,18 +98,25 @@ struct Studio {
  void apply(const Params&v){for(int i=0;i<N;i++)put(i,v[i]);update();}
  bool readBank(FILE*f){
  Bank b;U header[2]{};if(fread(header,4,2,f)!=2||header[0]!=b.magic)return false;
- if(header[1]!=N&&header[1]!=OLDN)return false;
+ if(header[1]!=N&&header[1]!=PRIOR_N&&header[1]!=CURVEBASE&&header[1]!=OLDN)return false;
  b.p=defaults();
  if(fread(b.p.data(),sizeof(double),header[1],f)!=header[1]||fread(b.path,1,sizeof(b.path),f)!=sizeof(b.path))return false;
- return load(b);}
+ Pools next;
+ if(header[1]==N&&!readExtra(f,next))return false;
+ if(!load(b))return false;
+ pool=std::move(next);
+ for(int j=0;j<8;j++)put(adv(j,CURRENT),min(double(pool[j].size()),double(par[adv(j,CURRENT)])));
+ return true;}
  bool load(const Bank&b){if(b.magic!=0x32574b4f||b.count!=N)return false;
  for(int i=0;i<N;i++)if(!isfinite(b.p[i]))return false;
  for(int j=0;j<8;j++)if(b.path[j][1023])return false;
+ for(int j=0;j<8;j++)for(int k=1;k<=4;k++)
+  if(knot(b.p,j,k)-knot(b.p,j,k-1)<.00999)return false;
  profile=-1;int missing=0;for(int i=0;i<N;i++)put(i,i==TRIG?0:b.p[i],false);
- for(int j=0;j<8;j++){auto a=readwav(b.path[j]);if(*b.path[j]&&!a)missing++;setAudio(j,a,b.path[j]);}
+ for(int j=0;j<8;j++){auto a=readwav(b.path[j]);if(*b.path[j]&&!a)missing++;setAudio(j,a,b.path[j]);put(adv(j,CURRENT),b.p[adv(j,CURRENT)]);}
  for(int j:{0,2,3})if(media[1]&&wcscmp(bank.path[j],bank.path[1])==0)media[j]=media[1];
  notice=missing?L"Missing WAV files. Select the marked layer and reload.":L"Session restored";return true;}
- void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed){
+ void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={}){
  try{
  FILE*r=_wfopen((dir+L"\\Whoosh.rpp").c_str(),L"wbx");if(!r){progress=-2;return;}
  fprintf(r,"<REAPER_PROJECT 0.1 \"7.45/win64\" 0\n SAMPLERATE 48000 0 0\n");bool ok=true;
@@ -54,13 +124,32 @@ struct Studio {
  fprintf(r," <TRACK\n NAME \"OK %s\"\n",slots[j]);for(int i=0;i<count;i++){
  fprintf(r,"  <ITEM\n   POSITION %.9f\n   LENGTH %.9f\n   LOOP 0\n   FADEIN 1 0 0 1 0 0 0\n   FADEOUT 1 0 0 1 0 0 0\n   NAME \"%02d %s\"\n   <SOURCE WAVE\n    FILE \"%02d_%s.wav\"\n   >\n  >\n",i*(lengthMs(v)*.001+.25),lengthMs(v)*.001,i+1,slots[j],i+1,slots[j]);}fprintf(r," >\n");}
  fprintf(r,">\n");ok=!ferror(r);if(fclose(r))ok=false;
+ Choices choices;choices.paths=banks;U selectSeed=randseed^0x33b57c11u;
  for(int i=0;i<count&&ok;i++){
- Params pv=v;if(i){vary(pv,randseed);
+ Params pv=v;if(i){if(!micro)vary(pv,randseed);
  if(pv[ROTATE])pv[FIRST]=1+(int(pv[FIRST])-1+i)%4;
- if(pv[BLEND]==2||pv[IMPACTDETUNE])pv[SEED]=1+randseed%999990;}Voice z;z.start(pv,a,48000,1);Writer w[9];wstring prefix=dir+L"\\"+(i<9?L"0":L"")+to_wstring(i+1)+L"_";
+ if(!micro&&(pv[BLEND]==2||pv[IMPACTDETUNE]))pv[SEED]=1+randseed%999990; hitVariation(pv,selectSeed);}
+ auto sources=a;
+ for(int j=0;j<8;j++)if(!pv[at(j,MUTE)]&&(!pv[SOLO]||pv[SOLO]==j+1)&&pv[at(j,TYPE)]>=4){
+  int index=choices.pick(pv,j,i,selectSeed);
+  if(index){
+   sources[j]=readwav(banks[j][index-1].c_str());
+   if(!sources[j]){progress=-2;return;}
+  }
+ }
+ Voice z;z.start(pv,sources,48000,1);if(i&&micro)z.prepareBatch(randseed);Writer w[9];wstring prefix=dir+L"\\"+(i<9?L"0":L"")+to_wstring(i+1)+L"_";
  for(int j=0;j<9;j++)if(j==8||(!pv[at(j,MUTE)]&&(!pv[SOLO]||pv[SOLO]==j+1))){
  string nm=j==8?"Mix":slots[j];if(!w[j].open(prefix+wstring(nm.begin(),nm.end())+L".wav",z.total))ok=false;}
- for(int n=0;n<z.total&&ok;n++){Frame st[9]{};st[8]=z.next(st);for(int j=0;j<9;j++)if(w[j].f&&!w[j].write(st[j]))ok=false;}
+ array<whoosh_print::Track,9> tracks;
+ for(int j=0;j<9;j++)if(w[j].f)tracks[j].resize(z.total);
+ for(int n=0;n<z.total&&ok;n++){
+  Frame stems[8]{};z.next(stems);
+  for(int j=0;j<8;j++)if(w[j].f)tracks[j][n]=stems[j];
+ }
+ if(ok)whoosh_print::finish(tracks,pv);
+ for(int j=0;j<9&&ok;j++)if(w[j].f){
+  for(auto f:tracks[j])if(!w[j].write(f)){ok=false;break;}
+ }
  for(auto&ww:w)if(!ww.close())ok=false;if(ok)progress=(i+1)*99/count;}
  progress=ok?100:-2;}catch(...){progress=-2;}}
  void choose(int j,const wchar_t*p){auto a=readwav(p);if(!a){notice=L"Use mono/stereo PCM 16/24/32 or float32 WAV, up to 64 MiB.";return;}
@@ -69,8 +158,34 @@ struct Studio {
  wchar_t buf[1024]{};OPENFILENAMEW o{sizeof(o)};o.hwndOwner=wnd;o.lpstrFile=buf;o.nMaxFile=1024;o.lpstrFilter=mode?L"OK Whoosh preset\0*.okw\0\0":L"WAV audio\0*.wav\0\0";o.lpstrDefExt=mode?L"okw":L"wav";o.Flags=OFN_NOCHANGEDIR|OFN_EXPLORER|(mode==2?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
  if(!(mode==2?GetSaveFileNameW(&o):GetOpenFileNameW(&o)))return;
  if(!mode){choose(sel,buf);return;}FILE*f=_wfopen(buf,mode==1?L"rb":L"wb");if(!f){notice=L"File unavailable";return;}
- Bank b;bool ok;if(mode==2){bank.p=snap();ok=fwrite(&bank,1,sizeof(bank),f)==sizeof(bank);}else{ok=readBank(f);if(ok){update();}}
+ Bank b;bool ok;if(mode==2){bank.p=snap();ok=fwrite(&bank,1,sizeof(bank),f)==sizeof(bank)&&writeExtra(f,pool);}else{ok=readBank(f);if(ok){update();}}
  if(fclose(f))ok=false;if(!ok)notice=L"Preset file error";else if(mode==2)notice=L"Saved preset with source references.";}
+ void addCandidates(){
+  auto&list=pool[sel];
+  if(par[at(sel,LOCK)]||!media[sel]){poolInfo=L"请先解锁并载入主 WAV";return;}
+  vector<wchar_t> buf(32768);
+  OPENFILENAMEW o{sizeof(o)};o.hwndOwner=wnd;o.lpstrFile=buf.data();o.nMaxFile=DWORD(buf.size());
+  o.lpstrFilter=L"WAV audio\0*.wav\0\0";o.Flags=OFN_NOCHANGEDIR|OFN_ALLOWMULTISELECT|OFN_EXPLORER|OFN_FILEMUSTEXIST;
+  if(!GetOpenFileNameW(&o))return;
+  wstring root=buf.data();auto name=buf.data()+root.size()+1;
+  auto add=[&](wstring path){
+   if(list.size()>=11||!_wcsicmp(path.c_str(),bank.path[sel]))return;
+   for(auto&s:list)if(!_wcsicmp(path.c_str(),s.c_str()))return;
+   list.push_back(path);
+  };
+  if(!*name)add(root);else while(*name){add(root+L"\\"+name);name+=wcslen(name)+1;}
+  if(!list.empty()&&par[at(sel,TYPE)]<4)put(at(sel,TYPE),4);
+  poolInfo=list.size()==11?L"已满 · 每层含主素材共 12 条":L"已加入 · 选择轮换方式后批量导出";
+ }
+ void powerPass(){
+  if(!media[1]){request=6;return;}
+  if(par[at(1,LOCK)]){request=8;return;}
+  design(0);profile=5;
+  put(SPEEDP,100);put(TIME,720);put(PATH,0);put(PASSAT,48);put(BEND,-18);
+  put(RANGE,12);put(CLOSEST,1.65);put(DOP,92);put(PAN,82);put(AIR,45);
+  int i=at(1,0);put(i+TYPE,8);put(i+ATT,42);put(i+DEC,12);put(i+SUS,95);put(i+REL,50);
+  put(i+KEY,0);put(i+SWEEP,-5);put(i+CUT,18500);put(curveBase(1),0);
+ }
  void design(int k){
  if(!media[1]){request=6;return;}
  if(par[at(1,LOCK)]){request=8;return;}
@@ -84,11 +199,14 @@ struct Studio {
  {1450,0,31,3.3,96,98,62,-3,-3,14800,35,49,45,12}};
  if(k<0||k>=5)return;auto z=profiles[k];profile=k;
  sel=1;trajectory=false;int i=at(1,0);
- put(TIME,z.ms);put(SYNCBEAT,0);put(SYNCFRAME,0);put(PATH,z.path);
+ put(SPEEDP,100);put(TIME,z.ms);put(SYNCBEAT,0);put(SYNCFRAME,0);put(PATH,z.path);
  put(RANGE,z.range);put(CLOSEST,z.nearM);put(DOP,z.dop);put(PAN,z.width);put(AIR,z.loss);
  put(PASSAT,z.pass);put(BEND,z.curve);put(REV,0);put(SOLO,2);put(FXOFF,1);
  put(DUCK,0);put(BALANCE,50);put(FADEINP,1);put(FADEOUTP,2);
- put(i+TYPE,7);put(i+KEY,z.key);put(i+SWEEP,z.glide);put(i+CUT,z.cut);
+ // Leave authored material intact in natural mode. Motion still drives Doppler.
+ put(i+TYPE,naturalSource?6:7);put(i+KEY,naturalSource?0:z.key);
+ put(i+SWEEP,naturalSource?0:z.glide);put(i+CUT,naturalSource?20000:z.cut);
+ if(naturalSource)put(DOP,min(z.dop,38));
  put(i+ATT,z.attack);put(i+DEC,16);put(i+SUS,88);put(i+REL,z.release);
  put(i+MUTE,0);put(i+OFFSET,0);put(i+FLIP,0);put(i+VOL,0);put(i+POS,0);put(i+RES,100);
  request=7;
@@ -108,11 +226,11 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  auto menu=[&](const char*const* names,int count,int cur){
  HMENU m=CreatePopupMenu();for(int i=0;i<count;i++)AppendMenuW(m,MF_STRING|(i==cur?MF_CHECKED:0),i+1,ws(names[i]).c_str());
  POINT pt{};GetCursorPos(&pt);ReleaseCapture();int k=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,pt.x,pt.y,0,wnd,nullptr);DestroyMenu(m);return k-1;};
- auto slider=[&](int x,int y,int w,int i){
+ auto slider=[&](int x,int y,int w,int i,const wchar_t*label=nullptr){
  auto z=info(i);double a=v[i];double f=(a-z.lo)/(z.hi-z.lo);
- txt(x,y,w-42,i==TIME&&(v[SYNCBEAT]||v[SYNCFRAME])?L"Sync ms":i==TIME?L"时长 ms":i==RANGE?L"距离 m":i==CLOSEST?L"最近 m":i==DOP?L"多普勒 %":i==PAN?L"宽度 %":i==AIR?L"空气衰减 %":i>=GRANBASE&&(i-GRANBASE)%GS==SCANSTART?L"取样起点 %":i>=GRANBASE&&(i-GRANBASE)%GS==SCANEND?L"取样终点 %":ws(z.name),quiet);if(i==TIME)a=lengthMs(v);wchar_t b[30];swprintf_s(b,abs(a)>=100||z.step?L"%.0f":L"%.1f",a);txt(x+w-43,y,43,b,white,1,DT_RIGHT);
- if(i==TIME)f=(a-z.lo)/(z.hi-z.lo);rect(x,y+28,w,4,cell);rect(x,y+28,int(f*w),4,mint);
- if(hot(x,y,w,39)||(mx!=-1&&drag==i)){drag=i;if(i==TIME){put(SYNCBEAT,0);put(SYNCFRAME,0);}put(i,z.lo+sat(double(mx-x)/w)*(z.hi-z.lo));}};
+ txt(x,y,w-42,label?wstring(label):i==TIME&&(v[SYNCBEAT]||v[SYNCFRAME])?L"Sync ms":i==TIME?L"时长 ms":i==RANGE?L"距离 m":i==CLOSEST?L"最近 m":i==DOP?L"多普勒 %":i==PAN?L"宽度 %":i==AIR?L"空气衰减 %":i>=GRANBASE&&i<CURVEBASE&&(i-GRANBASE)%GS==SCANSTART?L"取样起点 %":i>=GRANBASE&&i<CURVEBASE&&(i-GRANBASE)%GS==SCANEND?L"取样终点 %":ws(z.name),quiet);if(i==TIME)a=lengthMs(v);wchar_t b[30];swprintf_s(b,abs(a)>=100||z.step?L"%.0f":L"%.1f",a);txt(x+w-43,y,43,b,white,1,DT_RIGHT);
+ if(i==TIME)f=sat((a-z.lo)/(z.hi-z.lo));rect(x,y+28,w,4,cell);rect(x,y+28,int(f*w),4,mint);
+ if(hot(x,y,w,39)||(mx!=-1&&drag==i)){drag=i;if(i==TIME)put(SPEEDP,100);if(i==TIME||i==SPEEDP){put(SYNCBEAT,0);put(SYNCFRAME,0);}put(i,z.lo+sat(double(mx-x)/w)*(z.hi-z.lo));}};
  auto toggle=[&](int x,int y,int w,int i,wstring t){if(btn(x,y,w,t,v[i]!=0))put(i,!v[i]);};
  rect(0,0,W,H,bg);if(btn(16,14,112,L"Whoosh 预设",page==6))page=6;
  toggle(134,14,82,CENTERED,L"声像居中");
@@ -123,7 +241,8 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  v[SOLO]=original[SOLO];for(int k=OLDN;k<N;k++)v[k]=original[k];}
  apply(v);notice=L"Factory preset loaded. Save custom edits before switching.";}}
  if(btn(360,14,64,L"读取"))file(1);if(btn(430,14,64,L"保存"))file(2);
- if(btn(508,14,112,L"随机参数")){vary(v,seed);apply(v);}
+ if(btn(508,14,52,L"随机")){vary(v,seed);apply(v);}
+ if(btn(563,14,57,L"进阶",advanced>=0))advanced=advanced>=0?-1:0;
  if(btn(628,14,106,L"试听",true))play();
  if(btn(750,14,57,to_wstring(batch)+L" x"))batch=batch==1?5:batch==5?10:batch==10?20:1;
  if(btn(814,14,120,L"导出 WAV",true,gold))exportFiles();
@@ -131,12 +250,62 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  for(int j=0;j<8;j++){
  int y=98+j*38+(j>=4?8:0);bool lit=j==sel;auto c=j<4?mint:gold;
  if(j==4)rect(29,y-10,258,1,cell);
- if(btn(27,y,87,ws(slots[j]),lit,c))sel=j;
+ if(btn(27,y,87,ws(slots[j]),lit,c)){sel=j;poolInfo.clear();}
  txt(120,y,67,v[at(j,TYPE)]>=4&&!atomic_load(&media[j])?L"No file":ws(osc[int(v[at(j,TYPE)])]),quiet);
  if(btn(187,y,30,L"M",v[at(j,MUTE)],gold))put(at(j,MUTE),!v[at(j,MUTE)]);
  if(btn(221,y,30,L"S",v[SOLO]==j+1))put(SOLO,v[SOLO]==j+1?0:j+1);
  toggle(255,y,32,at(j,LOCK),L"L");}
- rect(313,54,325,363,panel);if(btn(326,62,63,L"试听波形",!trajectory))trajectory=false;
+ if(advanced<0){
+ rect(313,54,325,363,panel);
+ if(page==1&&editingCurve){
+  int base=curveBase(sel);
+  bool locked=v[at(sel,LOCK)]!=0;
+  txt(326,62,115,ws(slots[sel])+L" · 音量",mint,1);
+  if(btn(444,62,82,locked?L"已锁定":v[base]?L"已启用":L"已旁通",v[base])&&!locked)put(base,!v[base]);
+  if(btn(532,62,92,L"返回波形")){editingCurve=false;trajectory=false;}
+  constexpr int x0=339,y0=130,w=272,h=156;
+  rect(327,99,297,206,bg);
+  for(int k=0;k<=4;k++){
+   rect(x0+w*k/4,y0,1,h,cell);rect(x0,y0+h*k/4,w,1,cell);
+  }
+  int pass=x0+int(w*v[PASSAT]/100+.5);
+  rect(pass,y0,2,h,gold);
+  int lastY=y0+h-int(h*curveGain(v,sel,0)+.5);
+  for(int x=1;x<=w;x++){
+   int y=y0+h-int(h*curveGain(v,sel,x/double(w))+.5);
+   rect(x0+x-1,min(y,lastY)-1,2,abs(y-lastY)+2,v[base]?mint:quiet);lastY=y;
+  }
+  if(head>=0)rect(x0+int(head*w),y0,1,h,white);
+  double nearest=121;
+  for(int k=0;k<5;k++){
+   int x=x0+int(knot(v,sel,k)*w+.5),y=y0+h-int(v[base+1+k]*h*.01+.5);
+   rect(x-5,y-5,11,11,k==handle?gold:white);rect(x-3,y-3,7,7,bg);
+   double dist=(mx-x)*(mx-x)+(my-y)*(my-y);
+   if(click&&!locked&&dist<nearest){handle=k;nearest=dist;}
+  }
+  if(mx!=-1&&handle>=0&&!locked){
+   int k=handle;
+   if(k>0&&k<4){
+    double low=knot(v,sel,k-1)*100+3,high=knot(v,sel,k+1)*100-3;
+    if(low<=high)put(base+5+k,clamp(100.*(mx-x0)/w,low,high));
+   }
+   put(base+1+k,100.*(y0+h-my)/h);put(base,1);
+  }
+  wchar_t label[96];
+  if(handle>=0)swprintf_s(label,L"%.0f ms    ·    %.1f %%",lengthMs(v)*knot(v,sel,handle),v[base+1+handle]);
+  else swprintf_s(label,L"过点 %.0f ms    /    总长 %.0f ms",lengthMs(v)*v[PASSAT]*.01,lengthMs(v));
+  txt(329,99,292,label,gold,1,DT_CENTER);
+  txt(329,306,292,L"拖动节点调整时间与音量 · 橙线为过点",quiet,0,DT_CENTER);
+  const wchar_t*shapes[]={L"渐入",L"过点",L"渐出",L"复位"};
+  const double levels[][5]={{0,38.26834,70.71068,92.38795,100},{0,45,100,45,0},{100,92.38795,70.71068,38.26834,0},{100,100,100,100,100}};
+  for(int m=0;m<4;m++)if(btn(328+74*m,340,69,shapes[m])&&!locked){
+   for(int k=0;k<5;k++)put(base+1+k,levels[m][k]);
+   double pivot=m==3?50:v[PASSAT];
+   put(base+6,pivot*.5);put(base+7,pivot);put(base+8,(100+pivot)*.5);put(base,m!=3);
+  }
+  txt(329,376,292,L"选左侧切换分层 · 曲线叠加到原音量",quiet,0,DT_CENTER);
+ }else{
+ if(btn(326,62,63,L"试听波形",!trajectory))trajectory=false;
  if(btn(392,62,63,L"运动路线",trajectory))trajectory=true;
  if(btn(462,62,105,ws(motion[int(v[PATH])]))){int k=menu(motion,8,int(v[PATH]));if(k>=0){put(PATH,k);trajectory=true;}}
  toggle(573,62,51,REV,L"反向");
@@ -172,13 +341,102 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  if(v[PATH]!=7){txt(333,100,280,L"橙色是声源   ·   白色是你",quiet,0,DT_CENTER);}
  }
  slider(329,276,138,TIME);slider(483,276,138,RANGE);slider(329,321,138,CLOSEST);slider(483,321,138,DOP);slider(329,366,138,PAN);slider(483,366,138,AIR);
+ }
  rect(650,54,284,363,panel);txt(664,62,130,L"编辑   "+ws(slots[sel]),mint,1);
- int i=at(sel,0);if(btn(800,62,119,(v[i]==7?wstring(L"适配时长"):v[i]==6?wstring(L"纯净直读"):ws(osc[int(v[i])]))+L"  +")){int k=menu(osc,8,int(v[i]));if(k>=0)put(i,k);}
+ int i=at(sel,0);if(btn(800,62,119,(v[i]==7?wstring(L"适配时长"):v[i]==6?wstring(L"纯净直读"):ws(osc[int(v[i])]))+L"  +")){int k=menu(osc,9,int(v[i]));if(k>=0)put(i,k);}
  if(btn(664,99,93,L"载入 WAV")&&!v[i+LOCK])file(0);
  toggle(762,99,74,i+FLIP,L"反向");if(btn(841,99,78,L"随机")){vary(v,seed,sel);apply(v);}
  wstring path=bank.path[sel];txt(664,128,256,path.empty()?L"可加入波形选区":path.substr(path.find_last_of(L"\\/")+1),quiet);
  int items[]={VOL,KEY,SWEEP,CUT,ATT,DEC,SUS,REL,GR,OFFSET,POS,RES};
  for(int k=0;k<12;k++)slider(664+(k%2)*133,152+k/2*43,121,i+items[k]);
+ }else{
+  rect(313,54,621,363,panel);
+  const wchar_t*tabs[]={L"材质",L"混合",L"运动",L"颗粒 / 撞击",L"素材池"};
+  for(int k=0;k<5;k++)if(btn(325+120*k,64,116,tabs[k],advanced==k))advanced=k;
+  auto knob=[&](int col,int row,int p,const wchar_t*title){
+   slider(332+300*col,145+row*50,275,p,title);
+  };
+  auto hint=[&](int y,wstring t){txt(327,y,591,t,quiet,0,DT_CENTER);};
+  int i=at(sel,0),b=adv(sel,0);
+  if(advanced==0){
+   if(btn(330,104,186,L"重型掠过 · Clean",v[at(1,TYPE)]==8))powerPass();
+   toggle(526,104,184,ADAPT,L"随素材调整");
+   if(btn(720,104,190,L"恢复固定音色")){
+    put(ADAPT,0);for(int p:{CHARACTER,FORCE,WEIGHT,SHARP})put(p,50);
+   }
+   knob(0,0,CHARACTER,L"Character · 原声保留");knob(1,0,FORCE,L"过点力度");
+   knob(0,1,WEIGHT,L"低频重量");knob(1,1,SHARP,L"高频锐度");
+   hint(253,L"仅作用于重型掠过层   ·   0 重塑纹理     50 Dynamic Clean     100 原声运动");
+   hint(296,L"自适应按每次取样的频谱、瞬态、动态和立体声宽度调整处理");
+   hint(342,v[at(1,TYPE)]==8?L"当前已启用重型掠过":L"先为第二层载入 WAV，再点左上方的重型掠过");
+  }else if(advanced==1){
+   const wchar_t*modes[]={L"固定",L"波形",L"随机"};
+   for(int k=0;k<3;k++)if(btn(330+k*111,104,105,modes[k],v[BLEND]==k))put(BLEND,k);
+   toggle(665,104,120,NORMALMIX,L"能量归一");toggle(791,104,125,ROTATE,L"轮换起点");
+   knob(0,0,DEPTH,L"混合深度 %");knob(1,0,CYCLES,L"周期数");
+   knob(0,1,FIRST,L"起始层");knob(1,1,AUTOPHASE,L"初始相位 %");
+   if(v[BLEND]==1){knob(0,2,SHAPE,L"波形形状");knob(1,2,INERTIA,L"惯性 ms");}
+   if(v[BLEND]==2){
+    knob(0,2,CONTRAST,L"对比度");knob(1,2,SMOOTHING,L"平滑 ms");
+    knob(0,3,RANDOMHZ,L"速率 Hz · 0 跟随周期");
+    if(btn(632,300,275,L"跟随周期"))put(RANDOMHZ,0);
+   }
+   hint(367,L"前四层至少同时启用两层，取消独听后可听到交叉变化");
+  }else if(advanced==2){
+   toggle(330,104,189,LINKDIST,L"速度联动最近距离");
+   txt(526,105,236,L"实际时长  "+to_wstring(int(lengthMs(v)+.5))+L" ms",quiet,0,DT_CENTER);
+   if(btn(769,104,145,L"原速"))put(SPEEDP,100);
+   knob(0,0,SPEEDP,L"速度 %");knob(1,0,AMPLITUDE,L"距离衰减强度 %");
+   knob(0,1,RANGE,L"行程 m");knob(1,1,CLOSEST,L"最近距离 m");
+   knob(0,2,DOP,L"多普勒 %");knob(1,2,AIR,L"空气衰减 %");
+   knob(0,3,PASSAT,L"过点 %");knob(1,3,BEND,L"加减速");
+   hint(367,L"拖动速度会解除帧和节拍同步，直接拖动时长会恢复原速");
+  }else if(advanced==3){
+   if(v[i+LOCK])hint(196,L"当前层已锁定 · 点击左侧 L 解锁");
+   else if(sel<4){
+    if(btn(330,104,189,L"使用颗粒",v[i]==5)){if(media[sel]){put(i,5);put(i+MUTE,0);}else request=6;}
+    toggle(531,104,180,b+FREEZEG,L"冻结位置");
+    if(btn(722,104,190,L"恢复正向扫描")){put(b+FREEZEG,0);put(b+SCANRATE,1);}
+    knob(0,0,b+FRPOS,L"冻结位置 %");knob(1,0,b+SCANRATE,L"扫描速度 ×");
+    knob(0,1,b+SIZEVAR,L"粒长随机 ± %");knob(1,1,i+GR,L"粒长 ms");
+    knob(0,2,grain(sel,DENSITY),L"密度");knob(1,2,grain(sel,JITTER),L"位置抖动 ms");
+    hint(322,L"负值反向扫描 · 冻结后仍保留颗粒抖动");
+    hint(365,L"选择左侧后四层可调整撞击随机");
+   }else{
+    if(btn(330,104,274,L"未锁定撞击对齐过点")){
+     for(int j=4;j<8;j++)if(!v[at(j,LOCK)])put(at(j,POS),v[PASSAT]-v[IMPACTSHIFT]);
+    }
+    if(btn(632,104,275,L"清零本层随机"))for(int k:{HITMS,HITST,HITDB})put(b+k,0);
+    knob(0,0,b+HITMS,L"时间 ± ms");knob(1,0,b+HITST,L"音高 ± st");
+    knob(0,1,b+HITDB,L"音量 ± dB");knob(1,1,i+POS,L"位置 %");
+    hint(292,L"批量从第二条开始变化 · 在撞击与避让页可调整全局偏移");
+   }
+  }else{
+   auto&list=pool[sel];int current=min(int(v[b+CURRENT]),int(list.size()));
+   bool lock=v[i+LOCK]!=0;
+   const wchar_t*methods[]={L"固定",L"顺序",L"随机",L"不重复",L"权重"};
+   for(int k=0;k<5;k++)if(btn(327+k*91,105,86,methods[k],v[b+PICK]==k)&&!lock)put(b+PICK,k);
+   if(btn(783,105,136,L"添加 WAV…")&&!lock)addCandidates();
+   for(int k=0;k<=int(list.size());k++){
+    wstring path=k?list[k-1]:bank.path[sel];
+    wstring title=(k?to_wstring(k+1):L"主")+L"  "+path.substr(path.find_last_of(L"\\/")+1);
+    if(btn(328+198*(k%3),147+35*(k/3),191,title.substr(0,21),current==k)&&!lock){
+     put(b+CURRENT,k);request=7;
+    }
+   }
+   if(!lock){
+    slider(332,296,275,b+PROB+current,L"所选素材权重");
+    if(current&&btn(633,300,274,L"从池中移除")){
+     list.erase(list.begin()+current-1);
+     for(int k=current;k<11;k++)put(b+PROB+k,v[b+PROB+k+1]);
+     put(b+PROB+11,50);put(b+CURRENT,0);poolInfo.clear();
+    }
+   }
+   hint(342,lock?L"当前层已锁定":poolInfo.empty()?L"每层最多 12 条 · 第一条使用当前选择":poolInfo);
+   hint(376,L"选择左侧分层编辑各自的素材池 · 保存预设只记录路径");
+  }
+ }
+ int i=at(sel,0);
  rect(16,425,918,121,panel);
  const wchar_t* names[]={L"撞击时间线",L"声源混合",L"素材取样与颗粒",L"速度与同步",L"撞击与避让",L"后期效果"};
  for(int k=0;k<6;k++)if(btn(26+150*k,430,144,names[k],page==k))page=k;
@@ -188,7 +446,9 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  const wchar_t*labels[]={L"刀剑  430 ms",L"布料  820 ms",L"拳脚  285 ms",L"魔法  1200 ms",L"飞行物  1450 ms"};
  for(int k=0;k<5;k++)if(key(k,0,labels[k],profile==k))design(k);
  if(key(5,0,L"调参自动试听",autoHear))autoHear=!autoHear;
- txt(29,506,425,L"预设使用选中 WAV 的 Body 层，保留其他层并独听主体",quiet);
+ if(key(0,1,L"批量微变",microBatch))microBatch=!microBatch;
+ if(key(1,1,naturalSource?L"原声优先":L"设计模式",naturalSource))naturalSource=!naturalSource;
+ if(key(2,1,L"重型掠过 · Clean",v[at(1,TYPE)]==8))powerPass();
  bool clean=key(3,1,L"纯净直读",v[at(1,TYPE)]==6);if(key(4,1,L"适配时长",v[at(1,TYPE)]==7)||clean){
  if(!media[1])request=6;else if(v[at(1,LOCK)])request=8;
  else {put(at(1,TYPE),clean?6:7);put(at(1,MUTE),0);put(SOLO,2);sel=1;request=7;}}
@@ -210,11 +470,22 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  if(media[1]){
  if(!v[at(1,LOCK)]){put(at(1,MUTE),0);put(at(1,TYPE),6);}
  for(int j:{0,2,3})if(!v[at(j,LOCK)]&&(!media[j]||media[j]==media[1])){
- setAudio(j,media[1],bank.path[1]);put(at(j,TYPE),5);put(at(j,MUTE),0);put(at(j,KEY),j==0?7:j==2?-7:12);
+ setAudio(j,media[1],bank.path[1]);
+ if(naturalSource){
+  // Phase-locked copies: vary timing of the envelopes, never the sample clocks.
+  put(at(j,TYPE),6);put(at(j,MUTE),0);
+  for(int f:{KEY,SWEEP,FLIP,POS,RES,OFFSET})put(at(j,f),v[at(1,f)]);
+  for(int f:{SCANSTART,SCANEND})put(grain(j,f),v[grain(1,f)]);
+  put(at(j,CUT),j==0?19000:j==2?1800:8200);
+  put(at(j,ATT),j==0?14:j==2?32:55);put(at(j,REL),j==0?65:j==2?44:18);
+  put(at(j,VOL),j==2?-14:-18);
+  continue;
+ }
+ put(at(j,TYPE),5);put(at(j,MUTE),0);put(at(j,KEY),j==0?7:j==2?-7:12);
  put(at(j,VOL),j==3?-21:-16);put(at(j,GR),j==0?23:j==2?68:34);put(grain(j,JITTER),12+j*5);put(at(j,FLIP),j==3);}
  put(BLEND,1);put(DEPTH,30);put(FIRST,1);put(SOLO,0);request=5;
  }else request=6;}
- if(key(3,1,L"轨迹反向",v[REV]))put(REV,!v[REV]);
+ if(key(3,1,L"分层曲线",editingCurve))editingCurve=!editingCurve;
  control(4,1,FADEINP);control(5,1,FADEOUTP);
  }else if(page==2){
  int base=grain(sel,0);
@@ -227,7 +498,7 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  if(key(2,1,L"恢复整段",false)){put(base+SCANSTART,0);put(base+SCANEND,100);put(i+OFFSET,0);}
  if(media[sel]){
  auto&a=*media[sel];int size=int(a.v.size());
- for(int k=0;k<146;k++){double peak=0;for(int m=0;m<48;m++)peak=max(peak,abs(double(a.v[int((k+m/48.)*size/146)])));
+ for(int k=0;k<146;k++){double peak=0;for(int m=0;m<48;m++)peak=max(peak,a.peakAt(int((k+m/48.)*size/146)));
  int ht=1+int(16*sqrt(min(1.,peak)));
  rect(614+2*k,520-ht,2,ht*2,k>=v[base+SCANSTART]*1.46&&k<v[base+SCANEND]*1.46?mint:cell);}
  txt(478,506,132,L"原声 · 绿区取样",quiet,0,DT_CENTER);
@@ -255,17 +526,17 @@ void Studio::draw(HDC h,int mx,int my,bool click){
  if(btn(28,573,127,L"清空此层")&&!v[i+LOCK]){setAudio(sel,{},L"");put(i,0);put(i+MUTE,1);notice=L"Layer cleared and muted.";}
  if(btn(171,573,142,L"循环试听",repeat))repeat=!repeat;
  slider(333,562,148,LEVEL);txt(490,572,56,L"峰值",quiet);
- if(btn(676,573,111,L"纯净单层试听",v[SOLO]==2&&v[FXOFF]&&v[at(1,TYPE)]==6)){
+ if(btn(676,573,111,L"纯净单层试听",v[SOLO]==2&&v[FXOFF]&&!v[curveBase(1)]&&v[at(1,TYPE)]==6)){
  if(!media[1])request=6;else if(v[at(1,LOCK)])request=8;else{
- put(SOLO,2);put(at(1,TYPE),6);put(at(1,MUTE),0);put(at(1,OFFSET),0);
- put(FXOFF,1);put(BALANCE,50);put(DUCK,0);put(at(1,KEY),0);put(at(1,SWEEP),-4);
+ put(SOLO,2);put(curveBase(1),0);put(at(1,TYPE),6);put(at(1,MUTE),0);put(at(1,OFFSET),0);
+ put(FXOFF,1);put(BALANCE,50);put(DUCK,0);put(at(1,KEY),0);put(at(1,SWEEP),0);
  put(at(1,CUT),18000);put(at(1,VOL),0);trajectory=false;sel=1;request=7;}}
  rect(550,580,112,10,cell);double a=meter.load();rect(550,580,int(112*sat(1+log10(max(a,1e-6))/3)),10,a>=1?gold:mint);
  if(btn(803,573,116,L"打开目录"))request=4;
 
 }
 
-struct Job{Params v;array<Audio,8>a;U seed;int count;};
+struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;};
 extern "C" {
 Studio* okw_new(){try{return new Studio;}catch(...){return nullptr;}}
 void okw_free(Studio*s){delete s;}
@@ -286,13 +557,13 @@ Job* okw_snapshot(Studio*s,int preview){
  try{
  auto v=s->snap();bool any=false;
  for(int j=0;j<8;j++)if(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1)){
- if(v[at(j,TYPE)]>=4&&!s->media[j])return nullptr;any=true;}
+ if(v[at(j,TYPE)]>=4&&!s->media[j]&&!v[adv(j,CURRENT)])return nullptr;any=true;}
  if(!any)return nullptr;
  if(preview)s->queued=v[PASSAT]*.01;
- auto a=new Job{v,s->samples(),s->seed,preview?1:s->batch};if(!preview)noise(s->seed);return a;
+ auto a=new Job{v,s->samples(),s->seed,preview?1:s->batch,s->microBatch,s->pool};if(!preview)noise(s->seed);return a;
  }catch(...){return nullptr;}}
 int okw_render(Job*j,const wchar_t*path){
- unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed);return temp.progress==100?j->count:0;}catch(...){return 0;}}
+ unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks);return temp.progress==100?j->count:0;}catch(...){return 0;}}
 void okw_dropjob(Job*j){delete j;}
 void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
  for(int j:{0,2,3})if(s->media[1]&&s->media[j]==s->media[1]&&!s->par[at(j,LOCK)])s->setAudio(j,*a,p);
@@ -300,7 +571,7 @@ void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
  if(first){
  for(int j=0;j<8;j++)s->put(at(j,MUTE),j!=1);
  s->put(SOLO,0);s->put(at(1,CUT),18000);s->put(at(1,VOL),0);
- s->put(at(1,SWEEP),-4);s->put(at(1,ATT),22);s->put(at(1,REL),40);
+ s->put(at(1,SWEEP),0);s->put(at(1,ATT),22);s->put(at(1,REL),40);
  s->put(at(1,TYPE),6);
  }
  s->notice=L"";
@@ -308,7 +579,7 @@ void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
 int okw_draw(Studio*s,HWND owner,int op,int x,int y,const Item**out,int*count){
  try{
  s->wnd=owner;s->request=0;
- if(op==3){s->grab=0;s->node=-1;s->drag=-1;}
+ if(op==3){s->handle=-1;s->grab=0;s->node=-1;s->drag=-1;}
  if(op==1||op==2){auto before=s->snap();s->draw(nullptr,x,y,op==1);
  int j=s->sel;int g=grain(j,0);if(s->par[g+SCANSTART]>=s->par[g+SCANEND]){
  if(s->drag==g+SCANSTART)s->put(g+SCANEND,s->par[g+SCANSTART]+1);

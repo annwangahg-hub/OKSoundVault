@@ -339,7 +339,11 @@ fn run() -> Result<()> {
     // Smoke runs keep the design layout so screenshots stay deterministic.
     let restore_layout = !arguments.iter().any(|argument| argument == "--smoke-ui");
     if restore_layout {
-        window_layout::restore_before_show(&ui, &config.window_layout);
+        #[cfg(windows)]
+        let initial_layout = window_layout::startup_layout(&config.window_layout);
+        #[cfg(not(windows))]
+        let initial_layout = config.window_layout.clone();
+        window_layout::restore_before_show(&ui, &initial_layout);
     }
     let Some((sqlite, remote)) = startup::show_while_opening(&ui, config.clone())? else {
         return Ok(());

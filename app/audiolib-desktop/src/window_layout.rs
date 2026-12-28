@@ -10,6 +10,58 @@ use slint::ComponentHandle;
 
 use crate::AppWindow;
 
+/// Start the standalone Windows window at a normal, centered size.
+/// Retain the monitor and pane preferences, even after closing in a dock.
+#[cfg(windows)]
+pub(crate) fn startup_layout(saved: &WindowLayoutPreferences) -> WindowLayoutPreferences {
+    #[repr(C)]
+    struct Point { x: i32, y: i32 }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    #[repr(C)]
+    #[derive(Default)]
+    struct MonitorInfo { size: u32, bounds: Rect, work: Rect, flags: u32 }
+    #[link(name="user32")]
+    unsafe extern "system" {
+        fn MonitorFromPoint(pt: Point, flags: u32) -> usize;
+        fn GetMonitorInfoW(monitor: usize, info: *mut MonitorInfo) -> i32;
+    }
+    #[link(name="shcore")]
+    unsafe extern "system" {
+        fn GetDpiForMonitor(monitor: usize, kind: i32, x: *mut u32, y: *mut u32) -> i32;
+    }
+    let mut next = saved.clone();
+    next.maximized = false;
+    next.width = Some(1280.0);
+    next.height = Some(800.0);
+    next.x = None;
+    next.y = None;
+    let anchor = match (saved.x,saved.y) {
+        (Some(x),Some(y)) if x > -30000 && y > -30000 =>
+            Point { x: x.saturating_add(50), y: y.saturating_add(50) },
+        _ => Point { x: 0, y: 0 },
+    };
+    // MONITOR_DEFAULTTOPRIMARY also covers a disconnected display.
+    let monitor = unsafe { MonitorFromPoint(anchor, 1) };
+    let mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() };
+    if monitor != 0 && unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+        let (mut dx,mut dy) = (96,96);
+        let scale = if unsafe { GetDpiForMonitor(monitor,0,&mut dx,&mut dy) } == 0 && dx > 0 {
+            dx as f32 / 96.0
+        } else { 1.0 };
+        let r = info.work;
+        let (w,h) = ((r.right-r.left) as f32, (r.bottom-r.top) as f32);
+        let width = (w*0.80/scale).clamp(1080.0,1280.0).round();
+        let height = (h*0.82/scale).clamp(700.0,800.0).round();
+        next.width = Some(width);
+        next.height = Some(height);
+        next.x = Some(r.left + ((w-(width+16.0)*scale)*0.5).max(0.0).round() as i32);
+        next.y = Some(r.top + ((h-(height+48.0)*scale)*0.5).max(0.0).round() as i32);
+    }
+    next
+}
+
 /// Apply the saved window size, position, maximized state and pane visibility
 /// before the window is first shown, so it does not visibly jump on startup.
 /// The right side panel always opens on details, so the saved page is not applied.

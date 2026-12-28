@@ -5,30 +5,50 @@ use audiolib_audio::studio::{self,Fx,FX};
 use std::sync::atomic::AtomicU64;
 static STOP_VARIANTS:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 
-fn variant_params(seed:u128)->(f32,f32,f32){
-    let unit=|shift:u32| ((seed>>shift) as u16) as f32/65535.;
-    (unit(0)*3.-1.5,0.95+unit(16)*0.10,unit(32)*2.-2.)
-}
+#[path="variant_dsp.rs"] mod variant_dsp;
 
 fn render_variants(
-    inputs:Vec<(Fx,f64,f64)>,count:usize,folder:&std::path::Path,
+    inputs:Vec<(Fx,f64,f64)>,count:usize,mode:i32,strength:f32,folder:&std::path::Path,
     cancel:&std::sync::atomic::AtomicBool,mut notify:impl FnMut(usize),
 )->Result<String,String>{
     if inputs.is_empty(){return Err("没有可用的本地音效".into());}
+    if mode==2 && inputs.len()<2{return Err("混合模式请多选至少两条素材".into());}
+    let cache=tempfile::tempdir_in(folder).map_err(|e|e.to_string())?;
+    let render=|idx:usize|->Result<std::path::PathBuf,String>{
+        let path=cache.path().join(format!("source{idx}.wav"));
+        if !path.exists(){
+            let (fx,a,b)=inputs[idx].clone();
+            studio::print_cancellable(fx,a,b,&path,cancel)?;
+        }
+        Ok(path)
+    };
     let dir=folder;
+    let offset=uuid::Uuid::new_v4().as_u128() as usize % 4;
     let mut done=0;
     let mut failure=String::new();
     for i in 0..count{
         if cancel.load(Ordering::Acquire){break;}
         let (mut fx,a,b)=inputs[i%inputs.len()].clone();
-        let (pitch,speed,db)=variant_params(uuid::Uuid::new_v4().as_u128());
-        fx.pro.pitch=pitch;fx.pro.speed=speed;fx.db+=db;
+        let style=(offset+i%inputs.len()+i/inputs.len())%4;
+        let shape=variant_dsp::shape(style,uuid::Uuid::new_v4().as_u128());
+        let pitch=shape.pitch;let speed=shape.speed;
+        fx.pro.pitch=pitch;fx.pro.speed=speed;
         let stem=fx.path.file_stem().unwrap_or_default().to_string_lossy().chars().take(56).collect::<String>();
-        let dest=dir.join(format!("{stem}_V{:03}_{pitch:+.2}st_{speed:.3}x.wav",i+1));
+        let dest=if mode<3{
+            let label=["Natural","Granular","Hybrid"][mode as usize];
+            dir.join(format!("{stem}_V{:03}_{label}.wav",i+1))
+        }else{dir.join(format!("{stem}_V{:03}_{}_{pitch:+.2}st_{speed:.3}x.wav",i+1,shape.name))};
         let result=(||->Result<(),String>{
-            let tmp=tempfile::tempdir_in(&dir).map_err(|e|e.to_string())?;
-            let rendered=tmp.path().join("variant.wav");
-            studio::print_cancellable(fx,a,b,&rendered,cancel)?;
+            let scratch=tempfile::tempdir_in(cache.path()).map_err(|e|e.to_string())?;
+            let rendered=if mode==3{
+                let path=scratch.path().join("color.wav");
+                studio::print_cancellable(fx,a,b,&path,cancel)?;
+                path
+            }else{render(i%inputs.len())?};
+            let donor=if mode==2{
+                let j=(i+1+(i/inputs.len()+offset)%(inputs.len()-1))%inputs.len();
+                Some(std::fs::File::open(render(j)?).map_err(|e|e.to_string())?)
+            }else{None};
             if cancel.load(Ordering::Acquire){return Err("已停止".into());}
             if std::fs::metadata(&rendered).map_err(|e|e.to_string())?.len()<=44{return Err("空音频".into());}
             let mut path=dest.clone();
@@ -36,7 +56,11 @@ fn render_variants(
             loop {
                 match std::fs::File::create_new(&path) {
                     Ok(mut out)=>{
-                        let result=std::io::copy(&mut source,&mut out).and_then(|_|out.sync_all());
+                        let result=if mode==3{
+                            variant_dsp::copy_wav(&mut source,&mut out,&shape,cancel)
+                        }else{
+                            variant_dsp::vary(&mut source,&mut out,donor,mode,strength,style,uuid::Uuid::new_v4().as_u128() as u64,cancel)
+                        }.and_then(|_|out.sync_all());
                         drop(out);
                         if result.is_err(){let _=std::fs::remove_file(&path);}
                         break result.map_err(|e|e.to_string())
@@ -486,6 +510,9 @@ impl Controller{
         }
         vec![(fx.effective(),a,b)]
     };
+    let mode=ui.get_variant_mode().clamp(0,3);
+    let strength=ui.get_variant_strength().clamp(0,100) as f32/100.;
+    if mode==2 && inputs.len()<2{ui.set_fx_note("混合模式请多选至少两条素材".into());return}
     let count=ui.get_random_count().clamp(1,100) as usize;
     let owner=crate::dialogs::owner_handle(ui.window());
     let weak=c.ui.clone();
@@ -500,7 +527,7 @@ impl Controller{
         let choice=crate::dialogs::choose_folder(true,owner);
         drop(guard);
         let result=match choice{
-            Ok(Some(dir))=>render_variants(inputs,count,&dir,&STOP_VARIANTS,|n|{
+            Ok(Some(dir))=>render_variants(inputs,count,mode,strength,&dir,&STOP_VARIANTS,|n|{
                 post(weak.clone(),move|ui|ui.set_fx_note(format!("正在生成变体 WAV  {n}/{count}").into()));
             }),
             Ok(None)=>Ok("已取消生成".into()),

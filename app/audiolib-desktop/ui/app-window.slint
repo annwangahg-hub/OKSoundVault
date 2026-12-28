@@ -2049,6 +2049,8 @@ export component AppWindow inherits Window {
     private property <length> search-group-width: clamp(root.width * 0.42, 360px * Theme.ui-scale, 720px * Theme.ui-scale);
     // One visible editor, with independent drafts for keyword and AI modes.
     in-out property <string> search-entry-text: root.query;
+    callback entry-history(string, int) -> string;
+    changed search-entry-text => { root.entry-history(root.search-entry-text, 0); }
     changed query => { if !root.ai-visible { root.search-entry-text = root.description-display(root.query); } }
     changed ai-prompt => { if root.ai-visible { root.search-entry-text = root.ai-prompt; } }
     changed ai-visible => {
@@ -2056,10 +2058,12 @@ export component AppWindow inherits Window {
         if Theme.modern-style { studio-search-input.focus(); } else { search-input.focus(); }
     }
     public function edit-search-entry() {
+        root.recent-open = false;
         if root.ai-visible { root.ai-prompt = root.search-entry-text; root.ai-action(3,0); }
         else { root.query = root.description-active(root.query) ? "~ " + root.search-entry-text : root.search-entry-text; root.search-requested(false); }
     }
     public function submit-search-entry() {
+        root.recent-open = false;
         if root.ai-visible { root.ai-prompt = root.search-entry-text; root.ai-action(2,0); }
         else { root.query = root.description-active(root.query) ? "~ " + root.search-entry-text : root.search-entry-text; root.search-requested(true); }
     }
@@ -2191,8 +2195,34 @@ export component AppWindow inherits Window {
     in property <bool> recent-save-error;
     callback recent-remove(int);
     callback recent-record(string, bool);
-    private property <length> recent-x;
-    private property <length> recent-y;
+    in-out property <bool> recent-open: false;
+    private property <bool> recent-allowed: !root.background-blocked && !root.ai-visible && !root.timbre-visible && !root.closing && root.loud-ticket == 0;
+    changed recent-allowed => { if !root.recent-allowed {root.recent-open = false;} }
+    private property <length> recent-x: Theme.modern-style ? studio-search-group.absolute-position.x : classic-search-group.absolute-position.x;
+    private property <length> recent-y: Theme.modern-style ? studio-search-group.absolute-position.y + studio-search-group.height + 3px : classic-search-group.absolute-position.y + classic-search-group.height + 3px;
+    function show-recent() {
+        root.confirm-clear-recent = false;
+        recent-list.viewport-y = 0px;
+        root.recent-open = root.recent-allowed;
+    }
+    // Observe native presses before dispatch without putting a hit target over the edit.
+    public function recent-press(px:float,py:float) {
+        let x = px * 1px;
+        let y = py * 1px;
+        let pos = Theme.modern-style ? studio-search-input.absolute-position : search-input.absolute-position;
+        let w = Theme.modern-style ? studio-search-input.width : search-input.width;
+        let h = Theme.modern-style ? studio-search-input.height : search-input.height;
+        if x >= pos.x && x < pos.x + w && y >= pos.y && y < pos.y + h {
+            root.show-recent();
+            return;
+        }
+        let btn = Theme.modern-style ? studio-recent.absolute-position : classic-recent.absolute-position;
+        if x >= btn.x && x < btn.x + (Theme.modern-style ? studio-recent.width : classic-recent.width) && y >= btn.y && y < btn.y + (Theme.modern-style ? studio-recent.height : classic-recent.height) {return;}
+        let panel = recent-panel.absolute-position;
+        if x < panel.x || x >= panel.x + recent-panel.width || y < panel.y || y >= panel.y + recent-panel.height {
+            root.recent-open = false;
+        }
+    }
     private property <bool> confirm-clear-recent;
     in property <bool> search-history-can-back: false;
     in property <bool> search-history-can-forward: false;
@@ -2494,6 +2524,9 @@ export component AppWindow inherits Window {
     in property <[FolderRow]> folders;
     // Local scan roots = folders with parent_id IS NULL. Hidden when remote-mode.
     in property <[LocalScanRootRow]> local-scan-roots;
+    in property <int> empty-root-count;
+    in-out property <bool> show-empty-roots: false;
+    callback toggle-empty-roots();
     in-out property <int> local-scan-root-selected: -1;
     property <bool> local-scan-root-has-selection: root.local-scan-root-selected >= 0 && root.local-scan-root-selected < root.local-scan-roots.length;
     // Prefer the selected scan root for Incremental/Full in the management panel.
@@ -3043,6 +3076,8 @@ export component AppWindow inherits Window {
     callback result-range-requested(int);
     in-out property <bool> variant-busy: false;
     in-out property <int> random-count: 5;
+    in-out property <int> variant-mode;
+    in-out property <int> variant-strength: 65;
     callback scan-requested(string);
     callback scan-browse-requested();
     callback scan-cancel-requested();
@@ -4460,6 +4495,16 @@ export component AppWindow inherits Window {
         min-width: 0px; min-height: 0px; preferred-width: 1440px * Theme.ui-scale; preferred-height: 900px * Theme.ui-scale;
         focus-on-click: false;
         capture-key-pressed(event) => {
+            if (studio-search-input.has-focus || search-input.has-focus) && !root.background-blocked && event.modifiers.control && !event.modifiers.alt
+                && (event.text == "z" || event.text == "Z" || event.text == "y" || event.text == "Y") {
+                let next = root.entry-history(root.search-entry-text, event.modifiers.shift || event.text == "y" || event.text == "Y" ? 1 : -1);
+                if next != root.search-entry-text {
+                    root.search-entry-text = next;
+                    root.edit-search-entry();
+                }
+                return accept;
+            }
+            if root.recent-open && event.text == Key.Escape {root.recent-open = false; return accept;}
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
             if root.server-release-visible && event.text == Key.Escape {
                 root.dismiss-modal();
@@ -4481,6 +4526,7 @@ export component AppWindow inherits Window {
             reject
         }
         key-pressed(event) => {
+            if root.recent-open && event.text == Key.Escape {root.recent-open = false; return accept;}
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
             if event.text == Key.Escape {
                 if root.dismiss-wave-selection() { return accept; }
@@ -4582,14 +4628,11 @@ export component AppWindow inherits Window {
             }
             classic-search-group := Rectangle { width: root.search-group-width; background: Theme.classic-v2 ? Theme.trough : Theme.panel; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: search-input.has-focus || root.ai-visible ? 2px : 1px; border-color: search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
                 HorizontalLayout { padding: 5px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
-                    Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                    classic-recent := Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
                         label: root.chinese ? "历史 ▾" : "Recent";
-                        enabled: root.search-history-ready && !root.ai-visible;
+                        enabled: root.recent-allowed;
                         clicked => {
-                            root.recent-x = classic-search-group.absolute-position.x;
-                            root.recent-y = classic-search-group.absolute-position.y + classic-search-group.height + 3px;
-                            root.confirm-clear-recent = false;
-                            recent-popup.show();
+                            if root.recent-open {root.recent-open = false;} else {root.show-recent();}
                         }
                     }
                     if !root.ai-visible: Rectangle {
@@ -4618,8 +4661,8 @@ export component AppWindow inherits Window {
                 clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
             }
             if !root.ai-visible && !root.timbre-visible: Action {
-                text-module: 1; width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale;
-                y: (parent.height - self.height) / 2; label: "OKLayer"; active: root.layer-open;
+                text-module: 1; width: 100px * Theme.ui-scale; height: 28px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2; label: root.chinese ? "OKLayer 分层" : "OKLayer"; action-label: "OKLayer"; active: root.layer-open;
                 enabled: !root.background-blocked;
                 clicked => { root.toggle-layer(); }
             }
@@ -4653,7 +4696,7 @@ export component AppWindow inherits Window {
                     if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
                         x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
                         spacing:4px * Theme.ui-scale;alignment:start;
-                        Text {text:root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
+                        Text {text:(root.chinese ? "联想词  " : "Terms  ") + root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
                         for word[i] in root.describe-words(root.query): Rectangle {
                             width: min(115px * Theme.ui-scale, label.preferred-width + 14px * Theme.ui-scale);
                             border-radius:5px;background:chip-hit.has-hover ? #465759 : #253936;
@@ -5587,7 +5630,7 @@ export component AppWindow inherits Window {
             position: root.play-position; duration: root.play-duration; time: root.play-time; end-time: root.play-end;
             view-start: root.view-start; view-end: root.view-end; zoom: root.wave-zoom; ruler-ticks: root.ruler-ticks;
             scroll <=> root.wave-scroll; volume-db <=> root.volume-db; volume-label: root.volume-label;
-            variation-count <=> root.random-count; variation-busy: root.variant-busy;
+            variation-count <=> root.random-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; variation-busy: root.variant-busy;
             variation-available: root.waveform-ready && !root.wav-exporting;
             generate-variations => { root.studio-tool(81); }
             who-open: root.who-visible;
@@ -5649,14 +5692,11 @@ export component AppWindow inherits Window {
                     border-width: studio-search-input.has-focus || root.ai-visible ? 2px : 1px;
                     border-color: studio-search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
                     HorizontalLayout { padding: 2px * Theme.ui-scale; padding-left: 10px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
-                        Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                        studio-recent := Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
                         label: root.chinese ? "历史 ▾" : "Recent";
-                        enabled: root.search-history-ready && !root.ai-visible;
+                        enabled: root.recent-allowed;
                         clicked => {
-                            root.recent-x = studio-search-group.absolute-position.x;
-                            root.recent-y = studio-search-group.absolute-position.y + studio-search-group.height + 3px;
-                            root.confirm-clear-recent = false;
-                            recent-popup.show();
+                            if root.recent-open {root.recent-open = false;} else {root.show-recent();}
                         }
                     }
                         if !root.ai-visible: Rectangle {
@@ -5686,8 +5726,8 @@ export component AppWindow inherits Window {
                     clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
                 }
                 if !root.ai-visible && !root.timbre-visible: Action {
-                text-module: 1; width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale;
-                y: (parent.height - self.height) / 2; label: "OKLayer"; active: root.layer-open;
+                text-module: 1; width: 100px * Theme.ui-scale; height: 28px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2; label: root.chinese ? "OKLayer 分层" : "OKLayer"; action-label: "OKLayer"; active: root.layer-open;
                 enabled: !root.background-blocked;
                 clicked => { root.toggle-layer(); }
             }
@@ -5721,7 +5761,7 @@ export component AppWindow inherits Window {
                     if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
                         x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
                         spacing:4px * Theme.ui-scale;alignment:start;
-                        Text {text:root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
+                        Text {text:(root.chinese ? "联想词  " : "Terms  ") + root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
                         for word[i] in root.describe-words(root.query): Rectangle {
                             width: min(115px * Theme.ui-scale, studio-chip-label.preferred-width + 14px * Theme.ui-scale);
                             border-radius:5px;background:studio-chip-hit.has-hover ? #465759 : #253936;
@@ -6637,7 +6677,7 @@ export component AppWindow inherits Window {
             position: root.play-position; duration: root.play-duration; time: root.play-time; end-time: root.play-end;
             view-start: root.view-start; view-end: root.view-end; zoom: root.wave-zoom; ruler-ticks: root.ruler-ticks;
             scroll <=> root.wave-scroll; volume-db <=> root.volume-db; volume-label: root.volume-label;
-            variation-count <=> root.random-count; variation-busy: root.variant-busy;
+            variation-count <=> root.random-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; variation-busy: root.variant-busy;
             variation-available: root.waveform-ready && !root.wav-exporting;
             generate-variations => { root.studio-tool(81); }
             who-open: root.who-visible;
@@ -6778,7 +6818,7 @@ export component AppWindow inherits Window {
             padding:12px;spacing:7px;
             HorizontalLayout {
                 height:32px;spacing:6px;
-                Text {text:"OKLayer";width:104px;color:#83cfc4;font-size:21px;font-weight:700;vertical-alignment:center;}
+                Text {text:"OKLayer · 分层组合";width:200px;color:#83cfc4;font-size:21px;font-weight:700;vertical-alignment:center;}
                 Text {horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;color:Theme.dim;font-size:Theme.font(13);
                     text:root.layer-result-query == "" ? "使用主搜索框生成分层" : (root.layer-current ? "" : "上次方案 · ") + root.layer-result-query;}
                 FxKey {width:106px;caption:root.layer-busy?"处理中…":"重新生成";lit:true;clicked=>{root.request-layer();}}
@@ -7099,12 +7139,14 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
             MenuItem { title: root.chinese ? "复制文件名" : "Copy filename"; activated => { root.copy-text(root.context-file.name); } }
         }
     }
-    recent-popup := PopupWindow {
-        x: clamp(root.recent-x, 0px, root.width - self.width);
-        y: clamp(root.recent-y, 0px, root.height - self.height);
+    recent-panel := Rectangle {
+        visible: root.recent-open && root.recent-allowed;
+        z: 95; clip: true;
+        x: clamp(root.recent-x - parent.absolute-position.x, 0px, parent.width - self.width);
+        y: clamp(root.recent-y - parent.absolute-position.y, 0px, parent.height - self.height);
         width: min(root.width, root.search-group-width);
         height: min(root.height, (56 + min(9, max(1, root.recent-queries.length)) * 34) * 1px * Theme.ui-scale);
-        close-policy: close-on-click-outside;
+        TouchArea { }
         Rectangle {
             background: Theme.panel; border-width: 1px; border-color: Theme.strong-border; border-radius: 8px * Theme.ui-scale;
             VerticalLayout {
@@ -7113,14 +7155,14 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
                     height: 38px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                     Text { horizontal-stretch: 1; vertical-alignment: center; color: Theme.ink; font-size: Theme.font(14); font-weight: 600;
                         text: root.recent-save-error ? (root.chinese ? "历史未能保存" : "History not saved") : (root.chinese ? "  最近搜索" : "  Recent searches"); }
-                    Action { text-module: 1; enabled: root.recent-queries.length > 0;
+                    Action { text-module: 1; width: 84px * Theme.ui-scale; enabled: root.recent-queries.length > 0;
                         label: root.confirm-clear-recent ? (root.chinese ? "确认清空" : "Confirm") : (root.chinese ? "清空" : "Clear");
                         clicked => {
                             if root.confirm-clear-recent { root.recent-remove(-1); root.confirm-clear-recent = false; }
                             else { root.confirm-clear-recent = true; }
                         }
                     }
-                    ChipButton { glyph: "×"; label: root.chinese ? "关闭" : "Close"; glyph-color: Theme.dim; clicked => { recent-popup.close(); } }
+                    ChipButton { glyph: "×"; label: root.chinese ? "关闭" : "Close"; glyph-color: Theme.dim; clicked => { root.recent-open = false; } }
                 }
                 recent-list := ScrollView {
                     viewport-width: self.visible-width;
@@ -7140,7 +7182,7 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
                             width: parent.width - 32px * Theme.ui-scale;
                             accessible-role: button; accessible-label: query;
                             clicked => {
-                                recent-popup.close();
+                                root.recent-open = false;
                                 root.manual-keywords = !root.description-active(query);
                                 root.query = query;
                                 root.search-entry-text = root.description-display(query);
@@ -8752,6 +8794,12 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
                                                             HorizontalLayout { spacing: 6px * Theme.ui-scale; alignment: start;
                                                                 Text { text: root.chinese ? "扫描根目录" : "Scan roots"; color: Theme.text(7, 0, Theme.ink); font-size: Theme.font(13.5); font-weight: 600; vertical-alignment: center; }
                                                                 SettingsBadge { text-module: 7; text: "" + root.local-scan-roots.length; }
+                                                                if root.empty-root-count > 0: SettingsAction {
+                                                                    text-module: 7;
+                                                                    enabled: !root.library-busy && !root.scanning;
+                                                                    label: (root.chinese ? (root.show-empty-roots ? "隐藏空目录" : "显示空目录") : (root.show-empty-roots ? "Hide empty" : "Show empty")) + " (" + root.empty-root-count + ")";
+                                                                    clicked => { root.toggle-empty-roots(); }
+                                                                }
                                                             }
                                                             Text { text: root.chinese ? "移除只删除库记录与标注，不会删除磁盘目录或 WAV 文件。" : "Removing a root deletes library records and annotations only; disk folders and WAV files stay."; color: Theme.text(7, 1, Theme.dim); font-size: Theme.font(10.5); wrap: word-wrap; }
                                                         }
@@ -8759,7 +8807,8 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
                                                             SettingsAction { text-module: 7; enabled: !root.library-busy && !root.scanning && root.local-scan-root-has-selection; label: root.chinese ? "从库中移除此根目录…" : "Remove root from library…"; clicked => { root.local-scan-root-remove-requested(); } }
                                                         }
                                                     }
-                                                    if root.local-scan-roots.length == 0: SettingsHint { text-module: 7; text: root.chinese ? "尚未添加扫描根目录。用「添加文件夹…」选择一个目录开始。" : "No scan roots yet. Use “Add folder…” to choose a directory."; }
+                                                    if root.local-scan-roots.length == 0 && root.empty-root-count > 0: SettingsHint { text-module: 7; text: root.chinese ? "已隐藏没有音效的扫描根目录，点击「显示空目录」可恢复。" : "Roots without indexed audio are hidden. Choose Show empty to restore them."; }
+                                                    if root.local-scan-roots.length == 0 && root.empty-root-count == 0: SettingsHint { text-module: 7; text: root.chinese ? "尚未添加扫描根目录。用「添加文件夹…」选择一个目录开始。" : "No scan roots yet. Use “Add folder…” to choose a directory."; }
                                                     if root.local-scan-roots.length > 0: Rectangle {
                                                         height: min(156px * Theme.ui-scale, max(50px * Theme.ui-scale, root.local-scan-roots.length * 46px * Theme.ui-scale + 10px * Theme.ui-scale));
                                                         background: Theme.trough;

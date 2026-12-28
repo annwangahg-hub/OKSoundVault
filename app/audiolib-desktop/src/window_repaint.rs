@@ -15,7 +15,16 @@ pub(crate) fn install(window: &slint::Window, ui: slint::Weak<crate::AppWindow>)
             WindowEvent::CursorMoved{position,..} => pointer=Some(*position),
             WindowEvent::CursorLeft{..} => pointer=None,
             WindowEvent::ModifiersChanged(m) => shift_only = m.state() == ModifiersState::SHIFT,
-            WindowEvent::Focused(false) => shift_only = false,
+            WindowEvent::Focused(false) => {
+                shift_only = false;
+                if let Some(app) = ui.upgrade() { app.set_recent_open(false); }
+            }
+            WindowEvent::MouseInput { state: slint::winit_030::winit::event::ElementState::Pressed, button: slint::winit_030::winit::event::MouseButton::Left, .. } => {
+                if let (Some(pos), Some(app)) = (pointer, ui.upgrade()) {
+                    let p = pos.to_logical::<f32>(window.scale_factor() as f64);
+                    app.invoke_recent_press(p.x, p.y);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } if shift_only || ui.upgrade().is_some_and(|app| app.get_who_visible() && (app.get_studio_scroll_offset() < -0.1 || match delta {MouseScrollDelta::LineDelta(_,y)=>*y<0.,MouseScrollDelta::PixelDelta(p)=>p.y<0.})) => {
                 let (x, y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (*x * 60., *y * 60.),

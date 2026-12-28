@@ -1867,7 +1867,17 @@ impl Controller {
                 if (index as usize)<words.len(){
                     words.remove(index as usize);
                     let query=if words.iter().all(|w|w.starts_with('-')){String::new()}else{format!("~ {}",words.join(" "))};
-                    ui.set_query(query.into());c.request_search(&ui,true,true);
+                    // Finish the chip click before replacing its repeater and input text.
+                    let before = ui.get_query();
+                    let target = c.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = target.ui.upgrade()
+                            && ui.get_query() == before && !ui.get_background_blocked()
+                        {
+                            ui.set_query(query.into());
+                            ui.invoke_search_requested(true);
+                        }
+                    });
                 }
             }
         });
@@ -3777,6 +3787,9 @@ impl Controller {
         ui.set_has_session_plays(false);
         ui.set_rows(ModelRc::new(VecModel::<AudioRow>::default()));
         ui.set_folders(ModelRc::new(VecModel::<FolderRow>::default()));
+        ui.set_empty_root_count(0);
+        ui.set_show_empty_roots(false);
+        ui.on_toggle_empty_roots(|| {});
         ui.set_local_scan_roots(ModelRc::new(VecModel::<LocalScanRootRow>::default()));
         ui.set_local_scan_root_selected(-1);
         ui.set_crumbs(ModelRc::new(VecModel::<CrumbRow>::default()));
@@ -4723,7 +4736,10 @@ impl Controller {
             std::thread::Builder::new()
                 .name("audiolib-search-folders".into())
                 .spawn(move || {
-                    let mut facets: Option<FolderFacets> = None;
+                    // Keep one stable unfiltered snapshot across keyword searches.
+                    // Never reuse counts across provider or database revisions.
+                    let mut all_folders: Option<FolderFacets> = None;
+                    let mut filtered: Option<FolderFacets> = None;
                     loop {
                         let mut pending = c.facet_job.lock().unwrap();
                         while pending.is_none() && !c.shutdown.load(Ordering::Acquire) {
@@ -4767,6 +4783,12 @@ impl Controller {
                         }
                         crate::gui_search_benchmark::worker_started(job.generation, true);
                         let database_revision = provider.search_revision().ok().flatten();
+                        let facets = if job.request.query.trim().is_empty()
+                            && job.request.filters == SearchFilters::default() {
+                            &mut all_folders
+                        } else {
+                            &mut filtered
+                        };
                         let cached = facets.as_ref().filter(|cached| {
                             cached.matches(
                                 &job.request,
@@ -4812,9 +4834,9 @@ impl Controller {
                         if cache_hit && !stable {
                             folders = count_folders();
                         }
-                        facets = None;
+                        *facets = None;
                         if stable && let Ok(folders) = &folders {
-                            facets = Some(FolderFacets {
+                            *facets = Some(FolderFacets {
                                 provider: Arc::downgrade(provider),
                                 revision: job.facet_revision,
                                 database_revision,
@@ -6140,7 +6162,36 @@ impl Controller {
             .map(|folder| folder.id)
     }
 
+    // Empty means no indexed sounds in the whole subtree. Keep unreachable
+    // roots visible for repair. Switching the view performs no disk I/O.
+    fn empty_root(row: &LocalScanRootRow) -> bool {
+        !row.invalid && row.file_count.as_str() == "0"
+    }
+
     fn publish_local_scan_roots(ui: &AppWindow, rows: Vec<LocalScanRootRow>) {
+        let count = rows.iter().filter(|r| Self::empty_root(r)).count();
+        ui.set_empty_root_count(count as i32);
+        if count == 0 {
+            ui.on_toggle_empty_roots(|| {});
+            Self::show_scan_roots(ui, rows);
+            return;
+        }
+        let apply = move |ui: &AppWindow| {
+            let show = ui.get_show_empty_roots();
+            let visible = rows.iter().filter(|r| show || !Self::empty_root(r)).cloned().collect();
+            Self::show_scan_roots(ui, visible);
+        };
+        apply(ui);
+        let weak = ui.as_weak();
+        ui.on_toggle_empty_roots(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_show_empty_roots(!ui.get_show_empty_roots());
+                apply(&ui);
+            }
+        });
+    }
+
+    fn show_scan_roots(ui: &AppWindow, rows: Vec<LocalScanRootRow>) {
         let model = ui.get_local_scan_roots();
         if model.row_count() == rows.len() && model.iter().eq(rows.iter().cloned()) {
             return;
@@ -6214,16 +6265,32 @@ impl Controller {
                 if hidden {
                     c.hide_removed_folders(Arc::make_mut(&mut displayed));
                 }
-                let known = Arc::make_mut(&mut known);
+                // Retain the selected breadcrumb and expanded nodes outside the new results.
+                // Copying the entire previous tree here made narrow searches
+                // allocate proportionally to the largest library ever visited.
+                let previous = known;
+                let mut next = HashMap::with_capacity(displayed.len());
+                let mut parent = selected;
+                while let Some(folder) = parent.and_then(|id| previous.get(&id)) {
+                    if next.insert(folder.id, folder.clone()).is_some() { break; }
+                    parent = folder.parent_id;
+                }
+                for id in &expanded {
+                    if let Some(folder) = previous.get(id) { next.insert(*id, folder.clone()); }
+                }
                 let mut children = FolderChildren::new();
                 for (i, folder) in displayed.iter().enumerate() {
                     if i % 512 == 0 && c.tree_generation.load(Ordering::Acquire) != generation {
                         return;
                     }
-                    let folder = Arc::new(folder.clone());
-                    known.insert(folder.id, folder.clone());
+                    let folder = previous.get(&folder.id).filter(|old|
+                        old.file_count == folder.file_count && old.parent_id == folder.parent_id
+                        && old.name == folder.name && old.path == folder.path
+                    ).cloned().unwrap_or_else(|| Arc::new(folder.clone()));
+                    next.insert(folder.id, folder.clone());
                     children.entry(folder.parent_id).or_default().push(folder);
                 }
+                known = Arc::new(next);
                 Arc::new(FolderIndex {
                     matches: if hidden {
                         Weak::new()

@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <cstdio>
 #include <cmath>
+#include <complex>
 #include <algorithm>
 #include <vector>
 #include <stdexcept>
@@ -17,7 +18,12 @@ using namespace std;
 using U=uint32_t;
 const double tau=6.283185307179586;
 double sat(double x){return clamp(x,0.,1.);}
-struct Sample {vector<float> v; int hz;double focus=.5;};
+struct Sample {vector<float> v; int hz;double focus=.5;
+ // v is mid, side is (R-L)/2. Keep mono clips on the original allocation path.
+ vector<float> side;
+ double energyAt(int i)const{return double(v[i])*v[i]+(side.empty()?0.:double(side[i])*side[i]);}
+ double peakAt(int i)const{return abs(double(v[i]))+(side.empty()?0.:abs(double(side[i])));}
+};
 using Audio=shared_ptr<Sample>;
 Audio readwav(const wchar_t*path){
  if(!*path)return {};
@@ -34,19 +40,20 @@ Audio readwav(const wchar_t*path){
  i+=8+n+(n&1);}
  if(ch<1||ch>2||hz<8000||hz>384000||!st||!((fmt==1&&(bits==16||bits==24||bits==32))||(fmt==3&&bits==32)))return {};
  auto a=make_shared<Sample>();a->hz=hz;int step=bits/8,frames=sz/(ch*step);if(frames<8)return {};
- a->v.resize(frames);
- for(int j=0;j<frames;j++){double y=0;for(int k=0;k<ch;k++){
+ a->v.resize(frames);if(ch==2)a->side.resize(frames);
+ for(int j=0;j<frames;j++){double y=0,diff=0;for(int k=0;k<ch;k++){
  U u=rd(st+(j*ch+k)*step,step);float m;if(fmt==3)memcpy(&m,&u,4);else m=int32_t(u<<(32-bits))/2147483648.;
- if(isfinite(m))y+=clamp(m,-2.f,2.f);}
+ if(isfinite(m)){double value=clamp(m,-2.f,2.f);y+=value;diff+=k?value:-value;}}
+ if(ch==2)a->side[j]=float(diff*.5);
  a->v[j]=y/ch;}
  // Use the energy median as the pass point on very front- or back-loaded sounds.
- double energy=0;for(float x:a->v)energy+=double(x)*x;
- if(energy>1e-12){double sum=0;for(int j=0;j<frames;j++){sum+=double(a->v[j])*a->v[j];if(sum>=energy*.5){a->focus=clamp((j+.5)/frames,.001,.999);break;}}}
+ double energy=0;for(int j=0;j<frames;j++)energy+=a->energyAt(j);
+ if(energy>1e-12){double sum=0;for(int j=0;j<frames;j++){sum+=a->energyAt(j);if(sum>=energy*.5){a->focus=clamp((j+.5)/frames,.001,.999);break;}}}
  return a;
 }
 struct Par {const char*name;double lo,hi,def;bool step=false;};
 const char* motion[]={"Linear","Arc","Orbit","Spiral","Approach","Depart","Return","Custom"};
-const char* osc[]={"Air","Body","Metal FM","Silk","WAV","Grain","Clean","Fit"};
+const char* osc[]={"Air","Body","Metal FM","Silk","WAV","Grain","Clean","Fit","Power"};
 const char* slots[]={"Air","Body","Texture","Magic","Start","Lift","Pass","End"};
 const char* sounds[]={"Steel edge","Silk fan","Heavy blade","Arrow","Spirit","Boomerang"};
 enum{TIME,PATH,RANGE,CLOSEST,DOP,PAN,AIR,LEVEL,REV,SEED,SOLO,TRIG,MODE,SENS,LOCKPATH,GLOBAL};
@@ -57,13 +64,39 @@ enum {BLEND=OLDN,DEPTH,CYCLES,FIRST,ROTATE,AUTOPHASE,DUCK,RECOVER,BALANCE,DIRECT
  DLYMIX,DLYTIME,FEEDBACKAMT,MODULATION,TREMRATE,TREMDEPTH,BASS,TREBLE,DRIVEAMT,COMPAMT,CEILING,FXOFF,
  GRANBASE};
 enum {DENSITY,JITTER,PVAR,SPREAD,SCANSTART,SCANEND,GS};
-constexpr int N=GRANBASE+8*GS;
+// Append to the bank so earlier preset layouts remain readable.
+constexpr int CURVEBASE=GRANBASE+8*GS, CS=9, PRIOR_N=CURVEBASE+8*CS;
+enum {ADAPT=PRIOR_N,CHARACTER,FORCE,WEIGHT,SHARP,SPEEDP,AMPLITUDE,LINKDIST,
+ SHAPE,INERTIA,CONTRAST,SMOOTHING,NORMALMIX,RANDOMHZ,ADV};
+enum {FREEZEG,FRPOS,SCANRATE,SIZEVAR,HITMS,HITST,HITDB,PICK,CURRENT,PROB,ADVSTEP=PROB+12};
+constexpr int N=ADV+ADVSTEP*8;
+int adv(int j,int k){return ADV+j*ADVSTEP+k;}
+int curveBase(int j){return CURVEBASE+j*CS;}
 int grain(int j,int k){return GRANBASE+j*GS+k;}
 
 int at(int j,int p){return GLOBAL+j*STRIDE+p;}
 Par info(int i){
  static Par g[]={{"Length ms",80,4000,620},{"Motion",0,7,1,true},{"Range m",1,45,10},{"Near m",.2,12,1.5},{"Doppler %",0,150,78},{"Width %",0,100,85},{"Air loss %",0,100,55},{"Output dB",-48,6,-8},{"Reverse path",0,1,0,true},{"Seed",1,999999,52,true},{"Solo (0 off)",0,8,0,true},{"Fire",0,1,0,true},{"Input",0,2,0,true},{"Trigger dB",-72,-6,-36},{"Lock path",0,1,1,true}};
  if(i<GLOBAL)return g[i];
+ if(i>=ADV){
+  static Par lane[]={{"Freeze",0,1,0,true},{"Hold %",0,100,50},{"Scan x",-4,4,1},{"Size %",0,60,0},
+   {"Time ms",0,150,0},{"Pitch st",0,12,0},{"Level dB",0,12,0},{"Pick",0,4,0,true},{"Slot",0,11,0,true}};
+  int k=(i-ADV)%ADVSTEP;
+  return k>=PROB?Par{"Weight",1,100,50,true}:lane[k];
+ }
+ if(i>=PRIOR_N){
+  static Par global[]={{"Adapt",0,1,0,true},{"Character",0,100,50},{"Power",0,100,50},{"Weight",0,100,50},{"Edge",0,100,50},
+   {"Speed %",40,220,100},{"Amp %",0,200,100},{"Link",0,1,0,true},
+   {"Shape",.25,4,1},{"Inertia ms",0,300,0},{"Contrast",.25,4,1},{"Smooth ms",0,500,0},{"Norm",0,1,0,true},{"Rate Hz",0,16,0}};
+  static_assert(sizeof(global)/sizeof(Par)==ADV-PRIOR_N);
+  return global[i-PRIOR_N];
+ }
+ if(i>=CURVEBASE){
+  int field=(i-CURVEBASE)%CS;
+  if(!field)return {"Curve",0,1,0,true};
+  if(field<=5)return {"Gain %",0,100,100};
+  return {"Time %",1,99,25.*(field-5)};
+ }
  if(i>=GRANBASE){
  static Par gr[]={{"Density",2,8,3,true},{"Jitter ms",0,180,0},{"Pitch ± st",0,12,0},{"Spread %",0,100,0},{"From %",0,99,0},{"To %",1,100,100}};
  return gr[(i-GRANBASE)%GS];}
@@ -79,10 +112,25 @@ Par info(int i){
  return ext[i-OLDN];}
  if(i>=XY)return {(i-XY)%2?"Y":"X",-1,1,(i-XY)%2?.1:((i-XY)/2-2)*.46};
  int j=(i-GLOBAL)/STRIDE;
- Par l[]={{"Source",0,7,double(j<4?j:j==6?2:0),true},{"Level dB",-60,3,double(j<4?-6-3*j:-18)},{"Pitch st",-24,24,0},{"Glide st",-36,36,-4},{"Lowpass Hz",80,20000,double(j==1?600:9200)},{"Attack %",.1,90,j<4?35.:1.},{"Decay %",.1,80,12},{"Sustain %",0,100,j<4?72.:28.},{"Release %",1,95,j<4?50.:80.},{"Reverse",0,1,0,true},{"Lock",0,1,0,true},{"Mute",0,1,double(j>=4&&j!=6),true},{"Time %",0,99,j<4?0.:(j==4?0.:j==5?30.:j==6?50.:86.)},{"Grain ms",5,160,43},{"Start %",0,99,0},{"Duration %",1,100,j<4?100.:14.}};
+ Par l[]={{"Source",0,8,double(j<4?j:j==6?2:0),true},{"Level dB",-60,3,double(j<4?-6-3*j:-18)},{"Pitch st",-24,24,0},{"Glide st",-36,36,-4},{"Lowpass Hz",80,20000,double(j==1?600:9200)},{"Attack %",.1,90,j<4?35.:1.},{"Decay %",.1,80,12},{"Sustain %",0,100,j<4?72.:28.},{"Release %",1,95,j<4?50.:80.},{"Reverse",0,1,0,true},{"Lock",0,1,0,true},{"Mute",0,1,double(j>=4&&j!=6),true},{"Time %",0,99,j<4?0.:(j==4?0.:j==5?30.:j==6?50.:86.)},{"Grain ms",5,160,43},{"Start %",0,99,0},{"Duration %",1,100,j<4?100.:14.}};
  return l[(i-GLOBAL)%STRIDE];
 }
 using Params=array<double,N>;
+double knot(const Params&v,int j,int k){
+ if(k<=0)return 0;
+ if(k>=4)return 1;
+ return v[curveBase(j)+5+k]*.01;
+}
+// Interpolate power so complementary layers crossfade without a dip.
+double curveGain(const Params&v,int j,double t){
+ const int base=curveBase(j);
+ int k=0;while(k<3&&t>knot(v,j,k+1))++k;
+ double left=knot(v,j,k),right=knot(v,j,k+1);
+ double u=sat((t-left)/max(.000001,right-left));
+ u=u*u*(3-2*u);
+ double a=v[base+k+1]*.01,b=v[base+k+2]*.01;
+ return sqrt((1-u)*a*a+u*b*b);
+}
 Params defaults(){Params v;for(int i=0;i<N;i++)v[i]=info(i).def;return v;}
 void preset(Params&v,int k){
  v=defaults();v[TIME]=array<int,6>{620,850,1080,290,1340,1100}[k];v[PATH]=array<int,6>{1,2,0,0,3,6}[k];
@@ -103,7 +151,7 @@ struct Point{double x,y;};
 double lengthMs(const Params&v){
  if(v[SYNCFRAME])return 1000*v[FRAMECOUNT]/v[FRAMERATE];
  if(v[SYNCBEAT])return 60000*v[BEATS]/v[TEMPO];
- return v[TIME];}
+ return v[TIME]*100./v[SPEEDP];}
 double passTime(const Params&v,double t){
  double c=v[PASSAT]*.01;
  double z=t<c?t/c:(1-t)/(1-c);
@@ -121,23 +169,73 @@ Point route(const Params&v,double t){
  return {x,y};
 }
 struct Frame{double l=0,r=0;};
-// Hann-windowed sinc, with a narrower passband at high playback speeds.
-double sampleAt(const Sample&w,double x,double step,int lo,int hi){
+// Blackman-windowed sinc. Use a shared phase for both channels and narrow
+// the interpolation bandwidth at higher playback rates to suppress foldback.
+double sampleAt(const Sample&w,double x,double step,int lo,int hi,double*side=nullptr){
+ if(side)*side=0;
+ const float*diff=side&&!w.side.empty()?w.side.data():nullptr;
+ double width=0;
  if(x<lo||x>=hi)return 0;
+ constexpr int lobes=28, resolution=512, limit=lobes*resolution;
  static const auto lut=[]{
-  array<double,4097> a{};a[0]=1;
-  for(int i=1;i<=4096;i++){double z=i/512.;a[i]=sin(tau*.5*z)/(tau*.5*z)*(.5+.5*cos(tau*z/16));}
+  array<double,limit+1> a{};a[0]=1;
+  for(int i=1;i<=limit;i++){
+   double z=double(i)/resolution,theta=tau*.5*z/lobes;
+   a[i]=sin(tau*.5*z)/(tau*.5*z)*(.42+.5*cos(theta)+.08*cos(2*theta));
+  }
   return a;}();
  double fc=min(1.,.94/max(.01,step)),sum=0,norm=0;
- int radius=min(96,int(ceil(8/fc)));
+ int radius=min(256,int(ceil(lobes/fc)));
  for(int k=max(lo,int(x)-radius+1);k<min(hi,int(x)+radius+1);k++){
-  double z=abs(k-x)*fc*512;if(z>=4096)continue;
+  double z=abs(k-x)*fc*resolution;if(z>=limit)continue;
   int i=int(z);double weight=lut[i]+(z-i)*(lut[i+1]-lut[i]);
-  sum+=weight*w.v[k];norm+=weight;}
+  sum+=weight*w.v[k];if(diff)width+=weight*diff[k];norm+=weight;}
  double edge=min(1.,min(x-lo,hi-x)/max(1.,min((hi-lo)*.12,w.hz*.004*max(1.,step))));
+ if(diff&&norm>.01)*side=width/norm*edge*edge*(3-2*edge);
  return norm>.01?sum/norm*edge*edge*(3-2*edge):0;
 }
-struct Unit{double origin=0,sideLP=0,anchor[8]{},delta[8]{};bool init[8]{};double ph=0,lp=0,sm=0,clock=0,grain=0;U seed=0;};
+// Search only on grain starts. The same offset is used on both channels.
+// Compare a short region in the upcoming overlap with the previous grain.
+double alignGrain(const Sample&w,int lo,int hi,bool reverse,double at,double reference,
+                  double distance,double floorPos,double ceilPos){
+ int radius=int(min(w.hz*.0025,distance*.3));
+ if(radius<2||abs(at-reference)<.25||distance<16)return at;
+ int span=hi-lo;
+ double offset=distance*.32;
+ if(reference+offset<0||reference+offset+distance*.28>=span-1)return at;
+ double first=max(floorPos,at-radius),last=min(ceilPos,at+radius);
+ if(first>=last)return at;
+ int spacing=max(1,int(min(distance*.28,w.hz*.002)/24));
+ int count=min(25,int(distance*.28/spacing));
+ if(count<5)return at;
+ auto index=[&](double x){return reverse?hi-1-int(x):lo+int(x);};
+ int dir=reverse?-spacing:spacing;
+ int ref=index(reference+offset);
+ double refEnergy=0;
+ for(int m=0;m<count;m++)refEnergy+=w.energyAt(ref+m*dir);
+ if(refEnergy<1e-12)return at;
+ double best=.12,chosen=at;
+ auto score=[&](double x){
+  if(x+offset<0||x+offset+(count-1)*spacing>=span-1)return;
+  int candidate=index(x+offset);
+  double ab=0,bb=1e-20;
+  for(int m=0;m<count;m++){
+   int i=ref+m*dir,j=candidate+m*dir;
+   ab+=double(w.v[i])*w.v[j];bb+=w.energyAt(j);
+   if(!w.side.empty())ab+=double(w.side[i])*w.side[j];
+  }
+  // Prefer the nominal scan position unless phase alignment clearly improves.
+  double value=2*ab/(refEnergy+bb)-.10*abs(x-at)/radius;
+  if(value>best){best=value;chosen=x;}
+ };
+ score(at);
+ int coarse=max(1,radius/36);
+ for(double x=first;x<=last;x+=coarse)score(x);
+ double center=chosen;
+ for(int j=-coarse;j<=coarse;j++)if(center+j>=first&&center+j<=last)score(center+j);
+ return chosen;
+}
+struct Unit{double detune[8]{},spread[8]{};double origin=0,sideLP=0,anchor[8]{},delta[8]{};bool init[8]{};double ph=0,lp=0,sm=0,clock=0,grain=0;U seed=0;};
 struct PostChannel {
  vector<Frame> ring; Frame low{},mid{};
  Frame process(Frame f,const Params&v,int n,double sr,double delay,double trem,double lo,double hi){
@@ -161,31 +259,48 @@ Audio fitTime(const Sample&w,int first,int end,int count){
  auto out=make_shared<Sample>();out->hz=w.hz;
  int size=end-first;const float*x=w.v.data()+first;
  auto&y=out->v;y.resize(count);
- if(count==size){copy_n(x,count,y.data());return out;}
+ const float*xs=w.side.empty()?nullptr:w.side.data()+first;
+ auto&ys=out->side;if(xs)ys.resize(count);
+ if(count==size){copy_n(x,count,y.data());if(xs)copy_n(xs,count,ys.data());return out;}
  int hop=min({int(w.hz*.018),size/3,count/3});
- if(hop<8){for(int i=0;i<count;i++)y[i]=x[min(size-1,int(double(i)*size/count))];return out;}
+ if(hop<8){for(int i=0;i<count;i++){int j=min(size-1,int(double(i)*size/count));y[i]=x[j];if(xs)ys[i]=xs[j];}return out;}
  int win=2*hop,search=min(hop/2,int(w.hz*.006));
  int stride=max(1,hop/90);
- copy_n(x,win,y.data());
+ int previous=0;
+ copy_n(x,win,y.data());if(xs)copy_n(xs,win,ys.data());
  for(int at=hop;at+hop<count;at+=hop){
  int n=min(win,count-at),ideal=int(round(double(min(at,count-win))*(size-win)/(count-win)));
  int lo=max(0,ideal-search),hi=min(size-n,ideal+search);
  int chosen=clamp(ideal,lo,hi);double best=-2,aa=1e-18;
- for(int k=0;k<hop;k+=stride)aa+=double(y[at+k])*y[at+k];
+ for(int k=0;k<hop;k+=stride)aa+=out->energyAt(at+k);
  auto score=[&](int pos){
  double ab=0,bb=1e-18;
- for(int k=0;k<hop;k+=stride){double v=x[pos+k];ab+=v*y[at+k];bb+=v*v;}
- double val=ab/sqrt(aa*bb)-.09*abs(pos-ideal)/max(1,search);
+ for(int k=0;k<hop;k+=stride){double v=x[pos+k];ab+=v*y[at+k];bb+=v*v;
+ if(xs){double side=xs[pos+k];ab+=side*ys[at+k];bb+=side*side;}}
+ double val=2*ab/(aa+bb)-.09*abs(pos-ideal)/max(1,search);
+ // For expansions, discourage a frozen hop or replay of a previous transient.
+ if(count>size&&ideal>previous&&pos<=previous)val-=.28;
  if(val>best){best=val;chosen=pos;}};
  int coarse=max(1,w.hz/16000);
  for(int j=lo;j<=hi;j+=coarse)score(j);
  int nearPos=chosen;
  for(int j=max(lo,nearPos-coarse);j<=min(hi,nearPos+coarse);j++)score(j);
- double corr=clamp(best,0.,1.);
+ previous=chosen;
+ double dot=0,energy=0;
+ for(int k=0;k<hop;k++){
+  dot+=double(y[at+k])*x[chosen+k];
+  if(xs)dot+=double(ys[at+k])*xs[chosen+k];
+  energy+=out->energyAt(at+k)+w.energyAt(first+chosen+k);
+ }
+ double corr=clamp(2*dot/(energy+1.e-18),0.,1.);
  for(int k=0;k<hop;k++){
  double u=double(k)/(hop-1);u=u*u*(3-2*u);
- y[at+k]=float(((1-u)*y[at+k]+u*x[chosen+k])/sqrt(1-2*u*(1-u)*(1-corr)));}
+ // One match and one crossfade for both channels to keep stereo phase coherent.
+ double norm=sqrt(1-2*u*(1-u)*(1-corr));
+ y[at+k]=float(((1-u)*y[at+k]+u*x[chosen+k])/norm);
+ if(xs)ys[at+k]=float(((1-u)*ys[at+k]+u*xs[chosen+k])/norm);}
  copy_n(x+chosen+hop,n-hop,y.data()+at+hop);
+ if(xs)copy_n(xs+chosen+hop,n-hop,ys.data()+at+hop);
  }
  return out;
 }
@@ -193,21 +308,240 @@ Audio fitTime(const Sample&w,int first,int end,int count){
 double dopplerRatio(double speed,double depth){
  double b=.72*tanh(speed*depth/(34300.*.72));
  return min(2.6,1./(1.+b));}
+// Offline batch only, 48 kHz. Shared 2.5 ms sparse filter on mid and side.
+// Fixed per take, after resampling and before panning. No delay on the dry path.
+struct MicroTake{
+ array<Frame,128> history{};
+ array<int,8> lag{};
+ array<double,8> weight{};
+ Frame low{};
+ unsigned cursor=0;
+ void prepare(U&seed){
+  double power=0;
+  for(int i=0;i<8;i++){
+   lag[i]=1+i*15+int((1+noise(seed))*7.5);
+   weight[i]=(noise(seed)<0?-1.:1.)*pow(10.,-lag[i]/120.);
+   power+=weight[i]*weight[i];
+  }
+  for(auto&g:weight)g*=.115/sqrt(power);
+ }
+ void apply(double&mid,double&side){
+  low.l+=.052*(mid-low.l);low.r+=.052*(side-low.r);
+  history[cursor]={mid-.92*low.l,side-.92*low.r};
+  for(int i=0;i<8;i++){
+   auto tap=history[(cursor-lag[i])&127u];
+   mid+=weight[i]*tap.l;side+=weight[i]*tap.r;
+  }
+  cursor=(cursor+1)&127u;
+ }
+};
+// Build a continuous texture from the selection, with no added oscillator.
+// Smooth the percussive envelope before shaping the fly-by in the output clock.
+// Spread the short metal clicks in time without adding unrelated noise.
+namespace pass_detail {
+using Bin=std::complex<double>;
+constexpr int block=8192;
+void fft(vector<Bin>&a,bool inverse){
+ const int block=int(a.size());
+ for(int i=1,j=0;i<block;i++){
+  int bit=block/2;
+  while(j&bit){j^=bit;bit>>=1;}
+  j^=bit;if(i<j)swap(a[i],a[j]);
+ }
+ for(int len=2;len<=block;len*=2){
+  Bin step=polar(1.,(inverse?tau:-tau)/len);
+  for(int i=0;i<block;i+=len){
+   Bin phase=1.;
+   for(int j=0;j<len/2;j++,phase*=step){
+    Bin left=a[i+j],right=phase*a[i+j+len/2];
+    a[i+j]=left+right;a[i+j+len/2]=left-right;
+   }
+  }
+ }
+ if(inverse)for(auto&x:a)x/=block;
+}
+void polish(Sample&src,U seed,double abstract){
+ const int size=int(src.v.size()),hop=block/4;
+ vector<double> window(block);
+ for(int k=0;k<block;k++)window[k]=.5-.5*cos(tau*k/block);
+ auto channel=[&](vector<float>&samples){
+  if(samples.empty())return;
+  U state=seed;
+  vector<float> out(size);
+  vector<Bin> a(block);
+  for(int t=-block+hop;t<size;t+=hop){
+   for(int k=0;k<block;k++)a[k]=(t+k>=0&&t+k<size)?samples[t+k]*window[k]:0.;
+   fft(a,false);
+   a[0]=a[block/2]=0.;
+   for(int k=1;k<block/2;k++){
+    double hz=k*48000./block;
+    double hp=1./sqrt(1.+pow(59./hz,6));
+    double lp=1./sqrt(1.+pow(hz/9200.,6));
+    auto phase=polar(hp*lp*pow(hz/1000.,.58*abstract),noise(state)*tau*.5);
+    a[k]*=phase;a[block-k]=conj(a[k]);
+   }
+   fft(a,true);
+   for(int k=max(0,-t);k<min(block,size-t);k++)
+    out[t+k]+=float(a[k].real()*window[k]/1.5);
+  }
+  samples.swap(out);
+ };
+ // Identical phase rotations keep the original stereo relationship.
+ channel(src.v);channel(src.side);
+}
+}
+Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abstraction){
+ auto y=make_shared<Sample>();y->hz=48000;y->v.resize(count);
+ if(!w.side.empty())y->side.resize(count);
+ int len=end-first;
+ if(len<16)return y;
+ int hop=max(1,w.hz/100);
+ vector<double> env((len+hop-1)/hop);
+ for(int i=0;i<len;i++)env[i/hop]+=w.energyAt(first+i)/hop;
+ double peak=*max_element(env.begin(),env.end());
+ if(peak<1e-12)return y;
+ vector<int> usable;
+ for(int i=0;i<int(env.size());++i)if(env[i]>peak*.0005)usable.push_back(i);
+ // Overlap independent reads. Use a common offset and rate for L and R.
+ for(int layer=0;layer<12;++layer){
+  double speed=(.72+.62*(noise(seed)+1))*w.hz/48000.;
+
+  int n=max(8,min(12480,int((len-1)/speed)));
+  double sign=noise(seed)<0?-1.:1.;
+  for(int t=-int(n*(noise(seed)+1)*.5);t<count;t+=n){
+   int pos=usable[(seed>>5)%usable.size()]*hop;
+   noise(seed);
+   double start=clamp(pos-.5*n*speed,0.,max(0.,len-1.-(n-1)*speed));
+   for(int k=max(0,-t);k<n&&k+t<count;k++){
+    double r=start+((layer&1)?k:n-1-k)*speed;
+    if(r>=len-1)continue;
+    double h=max(0.,r/hop-.5);int m=int(h);
+    double e=env[m]+(h-m)*(env[min(m+1,int(env.size()-1))]-env[m]);
+    double amp=sign*(1.-cos(tau*k/n))/sqrt(e+.009*peak);
+    double side=0;
+    double mid=sampleAt(w,first+r,speed,first,end,&side);
+    y->v[t+k]+=float(amp*mid);
+    if(!w.side.empty())y->side[t+k]+=float(amp*side);
+   }
+  }
+ }
+ pass_detail::polish(*y,seed,abstraction);
+ return y;
+}
+struct PassFilter{
+ double a=0,b=0,slow=0;
+ double run(double x,double fc,double sr){
+  double g=tan(tau*.5*min(fc/sr,.36));
+  double mid=(a+g*(x-b))/(1+g*(g+1.03));
+  double low=b+g*mid;a=2*mid-a;b=2*low-b;
+  slow+=(1-exp(-tau*36/sr))*(low-slow);
+  return mid+.38*(low-slow);
+ }
+};
+struct Material{
+ double centroid=0,low=0,high=0,width=0,attacks=0,tonality=0,resonance=0,dynamics=0;
+};
+Material analyse(const Sample&w,int first,int end){
+ Material m;
+ int n=end-first;if(n<8)return m;
+ int size=1024;while(size<w.hz/24&&size<8192)size*=2;
+ int windows=min(48,max(1,n/(size/2)));
+ vector<pass_detail::Bin> frame(size);
+ vector<double> bins(size/2);
+ double side=0,energy=0,peak=0,prev=0;
+ for(int u=0;u<windows;u++){
+  int start=first+max(0,n-size)*int64_t(u)/max(1,windows-1);
+  double level=0;
+  for(int i=0;i<size;i++){
+   int k=start+i;
+   if(k>=end){frame[i]=0;continue;}
+   double mid=w.v[k],diff=w.side.empty()?0:w.side[k];
+   level+=mid*mid+diff*diff;side+=diff*diff;
+   peak=max(peak,w.peakAt(k));
+   frame[i]=pass_detail::Bin(mid,diff)*(.5-.5*cos(tau*(i+.5)/min(size,n)));
+  }
+  if(u&&level>4*prev&&level>1e-9)m.attacks++;
+  prev=level;energy+=level;
+  pass_detail::fft(frame,false);
+  for(int i=1;i<size/2;i++)bins[i]+=norm(frame[i])+norm(frame[size-i]);
+ }
+ if(energy<1.e-16)return m;
+ m.width=sqrt(side/energy);m.attacks/=windows;
+ m.dynamics=20*log10(max(1.,peak/sqrt(energy/(windows*min(n,size)))));
+ double sum=1e-18,largest=0;
+ for(int i=1;i<size/2;i++){
+  double hz=i*double(w.hz)/size;if(hz>20000)break;
+  double e=bins[i];sum+=e;m.centroid+=hz*e;
+  if(hz<240)m.low+=e;if(hz>=3500)m.high+=e;
+  if(e>largest){largest=e;m.resonance=hz;}
+ }
+ m.centroid/=sum;m.low/=sum;m.high/=sum;m.tonality=largest/sum;
+ return m;
+}
+struct Rush{
+ double bassScale=1,midScale=1,topScale=1,weight=1,sharp=1;
+ void tune(const Material&m,const Params&v){
+  if(v[ADAPT]){
+   double light=sat((m.centroid-450)/4300.+.32*max(0.,.7-m.low));
+   double tonal=sat((m.tonality-.16)*2);
+   bassScale=1.+.6*light+.14*tonal*sat(m.resonance/500);
+   midScale=1.+.75*light+.25*m.high;
+   topScale=1.+.55*light-.22*m.attacks;
+   weight=1.-.48*light;
+   sharp=1.+.32*light-.14*sat((m.dynamics-18)/12.);
+  }
+  weight*=exp2((v[WEIGHT]-50)/42.);
+  sharp*=exp2((v[SHARP]-50)/45.);
+ }
+ PassFilter body,cut,air;double e0=.18,e1=.02,e2=.002;
+ double run(double x,double time,double rate){
+  double move=.5+.5*tanh(time/.057);
+  double bass=body.run(x,(194-133*move)*bassScale,rate);
+  double edge=cut.run(x,(1450-1160*move)*midScale,rate);
+  double top=air.run(x,(5700-4100*move)*topScale,rate);
+  double follow=1.-exp(-34./rate);
+  e0+=follow*(bass*bass-e0);e1+=follow*(edge*edge-e1);e2+=follow*(top*top-e2);
+  double v=.225*weight*bass/sqrt(e0+1.)+.155*edge/sqrt(e1+.018)+.105*sharp*top/sqrt(e2+.00065);
+  return v*1.65;
+ }
+};
 struct Voice{
+ Rush rush[8][2]{};
+ vector<MicroTake> subtle;
+ void prepareBatch(U&seed){
+  subtle.resize(8);
+  for(auto&filter:subtle)filter.prepare(seed);
+ }
  PostChannel post[8];double duckEnv=0,compEnv=0,limGain=1;
  double releaseStep=0,lo=0,hi=0,drive=1,limit=1;
  double hitPitch[8]{};
  int order[4]{},active=0;
- double weight(int j,double t){
+ double mixGain[4]{},sizePhase[8]{};
+ array<Audio,8> originals{};
+ int dryFirst[8]{},dryEnd[8]{};
+ double dryClock[8]{},dryOrigin[8]{},widthScale[8]{};
+ bool enabled(int j)const{return !v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1);}
+ void updateMix(double t){
+  if(!v[BLEND]||active<2)return;
+  double ms=v[BLEND]==1?v[INERTIA]:v[SMOOTHING];
+  double slew=ms>0&&n?1-exp(-1000./(sr*ms)):1;
+  double sum=0;
+  for(int j=0;j<4;j++)if(enabled(j)){
+   mixGain[j]+=slew*(target(j,t)-mixGain[j]);sum+=mixGain[j]*mixGain[j];
+  }
+  mixNorm=v[NORMALMIX]&&sum>1.e-12?1/sqrt(sum):1;
+ }
+ double mixNorm=1;
+ double target(int j,double t){
  if(!v[BLEND]||active<2||j>=4)return 1;
  double phase=order[j]*1.-v[AUTOPHASE]*.01*active;
  double w=0;
  if(v[BLEND]==1){
  double x=phase-t*v[CYCLES]*active;
- x-=round(x/active)*active;w=cos(min(abs(x),1.)*tau*.25);
+ x-=round(x/active)*active;w=pow(max(0.,cos(min(abs(x),1.)*tau*.25)),v[SHAPE]);
  }else{
- double x=t*v[CYCLES]*4;double k=floor(x);double u=x-k;u=u*u*(3-2*u);
- auto pick=[&](int a){U seed=U(v[SEED])+U(a)*197101u+U(j)*731257u;noise(seed);return .5+.5*noise(seed);};
+ double x=v[RANDOMHZ]>0?n/sr*v[RANDOMHZ]:t*v[CYCLES]*4;double k=floor(x);double u=x-k;u=u*u*(3-2*u);
+ auto pick=[&](int a){U seed=U(v[SEED])+U(a)*197101u+U(j)*731257u;noise(seed);double p=.5+.5*noise(seed);return .5+.5*tanh(v[CONTRAST]*atanh(clamp(2*p-1.,-.999999,.999999)));};
  w=pick(int(k))*(1-u)+pick(int(k)+1)*u;
  }
  return 1.+(w-1.)*v[DEPTH]*.01;
@@ -216,7 +550,11 @@ struct Voice{
  Params v{};array<Audio,8>a;Unit u[8]{};double sr=48000,last=0,ratio=1,vel=1;int n=0,total=0;
  double distance(Point b){return sqrt(v[CLOSEST]*v[CLOSEST]+v[RANGE]*v[RANGE]*(b.x*b.x+b.y*b.y));}
  void start(const Params&p,const array<Audio,8>&wav,double rate,double velocity){
- v=p;a=wav;sr=rate;vel=velocity;total=int(sr*lengthMs(v)*.001+.5);
+ subtle.clear();v=p;a=wav;sr=rate;
+ if(v[LINKDIST])v[CLOSEST]=clamp(v[CLOSEST]*v[SPEEDP]*.01,.2,12.);
+ originals={};mixNorm=1;
+ for(int j=0;j<8;j++){dryClock[j]=sizePhase[j]=0;widthScale[j]=.44;}
+ vel=velocity;total=int(sr*lengthMs(v)*.001+.5);
  active=0;duckEnv=compEnv=0;limGain=1;
  for(int k=0;k<4;k++){int j=(int(v[FIRST])-1+k)%4;if(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1))order[j]=active++;}
  releaseStep=exp(-1000/(sr*v[RECOVER]));lo=pow(10.,v[BASS]/20)-1;hi=pow(10.,v[TREBLE]/20)-1;
@@ -224,20 +562,23 @@ struct Voice{
  for(int j=0;j<8;j++){post[j]=PostChannel{};if(v[DLYMIX]>0)post[j].ring.resize(int(.35*sr)+4);
  U z=U(v[SEED])+j*374983u;noise(z);hitPitch[j]=j>=4&&!v[at(j,LOCK)]?noise(z)*v[IMPACTDETUNE]:0;}
  n=0;last=distance(route(v,0));ratio=1;
- for(int j=0;j<8;j++){u[j]={};u[j].seed=U(v[SEED])+j*3571;}
+ for(int j=0;j<8;j++){u[j]={};rush[j][0]={};rush[j][1]={};u[j].seed=U(v[SEED])+j*3571;}
  // Align the energy of a single uninterrupted take to the pass marker.
- for(int j=0;j<8;j++)if(a[j]&&!v[at(j,MUTE)]&&v[at(j,TYPE)]>=6){
+ for(int j=0;j<8;j++)if(a[j]&&!v[at(j,MUTE)]&&enabled(j)&&v[at(j,TYPE)]>=6){
  auto l=v.data()+at(j,0);auto g=v.data()+grain(j,0);auto&w=*a[j];
  double span=max(1.,(g[SCANEND]-min(g[SCANSTART],g[SCANEND]-1.))*.01*w.v.size());
  double pivot=span>=w.v.size()-1?w.focus:.5;
  double begin=clamp((l[POS]+(j>=4?v[IMPACTSHIFT]:0))*.01,0.,.99),dur=min(1-begin,l[RES]*.01);
- double elapsed=0,prev=last,r=1;
- bool fit=l[TYPE]==7;
+ double elapsed=0,prev=last,r=1,atPass=0;
+ if(l[TYPE]==8&&v[CHARACTER]>=100)l[TYPE]=6;
+ bool power=l[TYPE]==8,fit=l[TYPE]==7||power;
  for(int k=0;k<(fit?total:total*v[PASSAT]*.01);k++){
  double t=double(k)/total,d=distance(route(v,t));
  r+=min(1.,380/sr)*(dopplerRatio((d-prev)*sr,v[DOP])-r);prev=d;
+ 
  double q=(t-begin)/dur;if(q<0||q>=1)continue;
- elapsed+=exp2((l[KEY]+hitPitch[j]+l[SWEEP]*(l[FLIP]?.5-q:q-.5))/12)*(j>=4&&v[DIRECTBUS]?1.:r)*w.hz/sr;}
+ elapsed+=exp2((l[KEY]+hitPitch[j]+l[SWEEP]*(l[FLIP]?.5-q:q-.5))/12)*(j>=4&&v[DIRECTBUS]?1.:r)*(power?48000.:w.hz)/sr;
+ if(t<v[PASSAT]*.01)atPass=elapsed;}
  if(fit){
  int size=int(w.v.size());
  int start=clamp(int(min(g[SCANSTART],g[SCANEND]-1.)*.01*size),0,size-1);
@@ -245,7 +586,19 @@ struct Voice{
  int off=int((end-start-1)*l[OFFSET]*.01);
  if(l[FLIP])end-=off;else start+=off;
  if(elapsed>16000000.)throw length_error("fit buffer");
- a[j]=fitTime(w,start,end,max(1,int(ceil(elapsed))));
+ int frames=max(1,int(ceil(elapsed)));
+ if(power){
+  Material m=v[ADAPT]?analyse(w,start,end):Material{};
+  for(auto&filter:rush[j])filter.tune(m,v);
+  if(v[ADAPT])widthScale[j]=.44+.48*m.width;
+  if(v[CHARACTER]>50){
+   originals[j]=a[j];
+   double fraction=(end-start==size?w.focus:.5);
+   dryOrigin[j]=(l[FLIP]?1-fraction:fraction)*(end-start)-atPass*w.hz/48000.;
+   dryFirst[j]=start;dryEnd[j]=end;
+  }
+ }
+ a[j]=power?powerTexture(w,start,end,frames,u[j].seed,max(0.,1.-.02*v[CHARACTER])):fitTime(w,start,end,frames);
  v[grain(j,SCANSTART)]=0;v[grain(j,SCANEND)]=100;v[at(j,OFFSET)]=0;
  }else u[j].origin=(l[FLIP]?1-pivot:pivot)*span-elapsed;
  }}
@@ -255,7 +608,8 @@ struct Voice{
  ratio+=min(1.,380/sr)*(dopplerRatio(speed,v[DOP])-ratio);
  double pan=clamp(b.x*v[RANGE]/d*v[PAN]*.01,-1.,1.);
  double radius=v[CLOSEST]+.5;
- double gain=vel*pow(10.,v[LEVEL]/20)*pow(radius/(d+.5),.72);
+ updateMix(t);
+ double gain=vel*pow(10.,v[LEVEL]/20)*pow(radius/(d+.5),.72*v[AMPLITUDE]*.01);
  // Cross-feed distant sources to avoid hard left/right jumps.
  pan*=.8+.2*radius/(d+.5);
  double gl=gain*sqrt(1-pan),gr=gain*sqrt(1+pan);
@@ -279,36 +633,93 @@ struct Voice{
  double left=min(g[SCANSTART],g[SCANEND]-1.)*.01*size,span=max(1.,g[SCANEND]*.01*size-left);
  int lo=clamp(int(left),0,size-1),hi=clamp(int(left+span+.5),lo+1,size);
  span=hi-lo;double step=pitch*w.hz/sr;
- auto get=[&](double pos,double speed){
- return sampleAt(w,l[FLIP]?hi-1-pos:lo+pos,speed,lo,hi);};
+ auto get=[&](double pos,double speed,double&diff){
+ return sampleAt(w,l[FLIP]?hi-1-pos:lo+pos,speed,lo,hi,&diff);};
  double off=l[OFFSET]*.01*span;
- if(ty==7)sig=get(z.clock,step);
- else if(ty==6)sig=get(z.origin+z.clock+off*(1-(l[FLIP]?1-w.focus:w.focus)),step);
+ if(ty==8){
+  sig=get(z.clock,step,side);
+  double sec=(t-v[PASSAT]*.01)*total/sr;
+  sig=rush[j][0].run(sig,sec,sr);
+  side=widthScale[j]*rush[j][1].run(side,sec,sr);
+  double retain=v[CHARACTER]*.01;
+  double power=exp2((v[FORCE]-50)/35.*exp(-sec*sec/.012));
+  sig*=power;side*=power*min(1.,retain*2);
+  if(originals[j]){
+   const auto&raw=*originals[j];
+   double at=dryOrigin[j]+dryClock[j],inc=step*raw.hz/48000.,sd=0;
+   double orig=sampleAt(raw,l[FLIP]?dryEnd[j]-1-at:dryFirst[j]+at,inc,dryFirst[j],dryEnd[j],&sd);
+   dryClock[j]+=inc;
+   double f=(retain-.5)*2;
+   sig=sig*(1-f)+orig*f;side=side*(1-f)+sd*f;
+  }
+ }else if(ty==7)sig=get(z.clock,step,side);
+ else if(ty==6)sig=get(z.origin+z.clock+off*(1-(l[FLIP]?1-w.focus:w.focus)),step,side);
  else if(ty==4){
- if(j<4||z.clock+off<span)sig=get(fmod(z.clock+off,span),step);
+ if(j<4||z.clock+off<span)sig=get(fmod(z.clock+off,span),step,side);
  }else{
- int density=int(g[DENSITY]);double len=l[GR]*.001*w.hz;
- double pivot=j==1&&span>=size-1?(l[FLIP]?1-w.focus:w.focus):.5;
- for(int k=0;k<density;k++){
- double pos=z.grain+double(k)/density,h=pos-floor(pos),blend=(1-cos(tau*h))/density;
- U seed=U(v[SEED])+U(j)*74173u+U(floor(pos))*982981u+U(k)*60103u;
- noise(seed);double jitter=noise(seed)*g[JITTER]*.001*w.hz,detune=exp2(noise(seed)*g[PVAR]/12.);
- // Freeze each grain's centre. Integrate pitch instead of moving a grain mid-window.
- if(!z.init[k]||h<z.delta[k]){
- double mid=sat(q+(.5-h)*len*sr/(w.hz*duration*total));
- double scan=(mid<.5?2*mid*pivot:pivot+2*(mid-.5)*(1-pivot))*span;
- z.anchor[k]=(off==0?scan:fmod(scan+off,span))+(h-.5)*len*pitch*detune+jitter;
- z.init[k]=true;}
- z.delta[k]=h;
- double y=get(z.anchor[k],step*detune)*blend;z.anchor[k]+=step*detune;
- sig+=y;side+=y*noise(seed)*g[SPREAD]*.01;
+ int density=int(g[DENSITY]);
+ double lengthMod=1;
+ if(v[adv(j,SIZEVAR)]){
+  U seed=U(v[SEED])+U(j)*74173u+U(floor(sizePhase[j]))*982981u;
+  noise(seed);double first=noise(seed);
+  seed=U(v[SEED])+U(j)*74173u+(U(floor(sizePhase[j]))+1)*982981u;
+  noise(seed);double f=sizePhase[j]-floor(sizePhase[j]);
+  lengthMod+=v[adv(j,SIZEVAR)]*.01*(first+(noise(seed)-first)*f*f*(3-2*f));
  }
- z.grain+=1000/(sr*l[GR]);}
+ double len=min(l[GR]*lengthMod*.001*w.hz,max(w.hz*.004,span*.45));
+ sizePhase[j]+=1000./(l[GR]*sr);
+ double pivot=j==1&&span>=size-1?(l[FLIP]?1-w.focus:w.focus):.5;
+ double coverage=0;
+ for(int k=0;k<density;k++){
+  double pos=z.grain+double(k)/density,h=pos-floor(pos),blend=(1-cos(tau*h))/density;
+  if(!z.init[k]||h<z.delta[k]){
+   U seed=U(v[SEED])+U(j)*74173u+U(floor(pos))*982981u+U(k)*60103u;
+   noise(seed);
+   double jitter=noise(seed)*g[JITTER]*.001*w.hz;
+   z.detune[k]=exp2(noise(seed)*g[PVAR]/12.);
+   z.spread[k]=noise(seed)*g[SPREAD]*.01;
+   double mid=sat(q+(.5-h)*len*sr/(w.hz*duration*total));
+   double scanRate=v[adv(j,SCANRATE)];
+   if(scanRate!=1){
+    mid*=abs(scanRate);mid-=floor(mid);if(scanRate<0)mid=1-mid;
+   }
+   double scan=(mid<.5?2*mid*pivot:pivot+2*(mid-.5)*(1-pivot))*span;
+   if(v[adv(j,FREEZEG)])scan=span*v[adv(j,FRPOS)]*.01;
+   double travel=len*pitch*z.detune[k];
+   double margin=min((span-1)*.5,travel*.5);
+   double room=span-1-2*margin;
+   double centre=off==0?scan:fmod(scan+off,span);
+   // Reflect large jitter inside the selection instead of emitting empty grains.
+   if(room>1.e-6&&g[JITTER]>0){
+    double r=fmod(centre-margin+jitter,2*room);
+    centre=margin+room-abs((r<0?r+2*room:r)-room);
+   }else centre=clamp(centre,margin,span-1-margin);
+   double shift=(h-.5)*travel;
+   double anchor=centre+shift;
+   int prev=(k+1)%density;
+   if(z.init[k]&&z.init[prev]&&abs(z.detune[k]-z.detune[prev])<.02){
+    double ref=z.anchor[prev]-(prev<k?step*z.detune[prev]:0.);
+    anchor=alignGrain(w,lo,hi,l[FLIP]!=0,anchor,ref,travel,margin+shift,span-1-margin+shift);
+   }
+   z.anchor[k]=anchor;z.init[k]=true;
+  }
+  z.delta[k]=h;
+  if(z.anchor[k]>=0&&z.anchor[k]<span)coverage+=blend;
+  double diff=0;
+  double y=get(z.anchor[k],step*z.detune[k],diff)*blend;
+  z.anchor[k]+=step*z.detune[k];
+  sig+=y;side+=diff*blend+y*z.spread[k];
+ }
+ double compensation=1./max(.55,coverage);
+ sig*=compensation;side*=compensation;
+ z.grain+=w.hz/(sr*len);}
  z.clock+=pitch*w.hz/sr;
  }
+ if(!subtle.empty()&&!l[LOCK])subtle[j].apply(sig,side);
  double cut=min(sr*.44,l[CUT]*((ty==0||ty==3)?pitch:1)/(1+.0016*v[AIR]*(direct?0:d-v[CLOSEST])));
  double alpha=1-exp(-tau*cut/sr);z.lp+=alpha*(sig-z.lp);z.sideLP+=alpha*(side-z.sideLP);side=z.sideLP;
- double amp=env*pow(10.,l[VOL]/20)*weight(j,t);
+ double amp=env*pow(10.,l[VOL]/20)*(j<4&&v[BLEND]&&active>1?mixGain[j]*mixNorm:1.);
+ if(v[curveBase(j)])amp*=curveGain(v,j,t);
  double m=z.lp*amp;double l0=direct?vel*pow(10.,v[LEVEL]/20):gl,r0=direct?l0:gr;
  raw[j]={(m-side*amp)*l0,(m+side*amp)*r0};
  }
