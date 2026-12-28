@@ -7,6 +7,7 @@
 #include <cmath>
 #include <algorithm>
 #include <vector>
+#include <stdexcept>
 #include <array>
 #include <memory>
 #include <atomic>
@@ -45,7 +46,7 @@ Audio readwav(const wchar_t*path){
 }
 struct Par {const char*name;double lo,hi,def;bool step=false;};
 const char* motion[]={"Linear","Arc","Orbit","Spiral","Approach","Depart","Return","Custom"};
-const char* osc[]={"Air","Body","Metal FM","Silk","WAV","Grain","Clean"};
+const char* osc[]={"Air","Body","Metal FM","Silk","WAV","Grain","Clean","Fit"};
 const char* slots[]={"Air","Body","Texture","Magic","Start","Lift","Pass","End"};
 const char* sounds[]={"Steel edge","Silk fan","Heavy blade","Arrow","Spirit","Boomerang"};
 enum{TIME,PATH,RANGE,CLOSEST,DOP,PAN,AIR,LEVEL,REV,SEED,SOLO,TRIG,MODE,SENS,LOCKPATH,GLOBAL};
@@ -78,7 +79,7 @@ Par info(int i){
  return ext[i-OLDN];}
  if(i>=XY)return {(i-XY)%2?"Y":"X",-1,1,(i-XY)%2?.1:((i-XY)/2-2)*.46};
  int j=(i-GLOBAL)/STRIDE;
- Par l[]={{"Source",0,6,double(j<4?j:j==6?2:0),true},{"Level dB",-60,3,double(j<4?-6-3*j:-18)},{"Pitch st",-24,24,0},{"Glide st",-36,36,-4},{"Lowpass Hz",80,20000,double(j==1?600:9200)},{"Attack %",.1,90,j<4?35.:1.},{"Decay %",.1,80,12},{"Sustain %",0,100,j<4?72.:28.},{"Release %",1,95,j<4?50.:80.},{"Reverse",0,1,0,true},{"Lock",0,1,0,true},{"Mute",0,1,double(j>=4&&j!=6),true},{"Time %",0,99,j<4?0.:(j==4?0.:j==5?30.:j==6?50.:86.)},{"Grain ms",5,160,43},{"Start %",0,99,0},{"Duration %",1,100,j<4?100.:14.}};
+ Par l[]={{"Source",0,7,double(j<4?j:j==6?2:0),true},{"Level dB",-60,3,double(j<4?-6-3*j:-18)},{"Pitch st",-24,24,0},{"Glide st",-36,36,-4},{"Lowpass Hz",80,20000,double(j==1?600:9200)},{"Attack %",.1,90,j<4?35.:1.},{"Decay %",.1,80,12},{"Sustain %",0,100,j<4?72.:28.},{"Release %",1,95,j<4?50.:80.},{"Reverse",0,1,0,true},{"Lock",0,1,0,true},{"Mute",0,1,double(j>=4&&j!=6),true},{"Time %",0,99,j<4?0.:(j==4?0.:j==5?30.:j==6?50.:86.)},{"Grain ms",5,160,43},{"Start %",0,99,0},{"Duration %",1,100,j<4?100.:14.}};
  return l[(i-GLOBAL)%STRIDE];
 }
 using Params=array<double,N>;
@@ -153,6 +154,45 @@ struct PostChannel {
  return {filter(f.l,low.l,mid.l),filter(f.r,low.r,mid.r)};
  }
 };
+// WSOLA: match each new analysis window against the existing overlap.
+// Work on the requested source interval only. The following resampler still
+// controls pitch and Doppler independently of the synthesis hop.
+Audio fitTime(const Sample&w,int first,int end,int count){
+ auto out=make_shared<Sample>();out->hz=w.hz;
+ int size=end-first;const float*x=w.v.data()+first;
+ auto&y=out->v;y.resize(count);
+ if(count==size){copy_n(x,count,y.data());return out;}
+ int hop=min({int(w.hz*.018),size/3,count/3});
+ if(hop<8){for(int i=0;i<count;i++)y[i]=x[min(size-1,int(double(i)*size/count))];return out;}
+ int win=2*hop,search=min(hop/2,int(w.hz*.006));
+ int stride=max(1,hop/90);
+ copy_n(x,win,y.data());
+ for(int at=hop;at+hop<count;at+=hop){
+ int n=min(win,count-at),ideal=int(round(double(min(at,count-win))*(size-win)/(count-win)));
+ int lo=max(0,ideal-search),hi=min(size-n,ideal+search);
+ int chosen=clamp(ideal,lo,hi);double best=-2,aa=1e-18;
+ for(int k=0;k<hop;k+=stride)aa+=double(y[at+k])*y[at+k];
+ auto score=[&](int pos){
+ double ab=0,bb=1e-18;
+ for(int k=0;k<hop;k+=stride){double v=x[pos+k];ab+=v*y[at+k];bb+=v*v;}
+ double val=ab/sqrt(aa*bb)-.09*abs(pos-ideal)/max(1,search);
+ if(val>best){best=val;chosen=pos;}};
+ int coarse=max(1,w.hz/16000);
+ for(int j=lo;j<=hi;j+=coarse)score(j);
+ int nearPos=chosen;
+ for(int j=max(lo,nearPos-coarse);j<=min(hi,nearPos+coarse);j++)score(j);
+ double corr=clamp(best,0.,1.);
+ for(int k=0;k<hop;k++){
+ double u=double(k)/(hop-1);u=u*u*(3-2*u);
+ y[at+k]=float(((1-u)*y[at+k]+u*x[chosen+k])/sqrt(1-2*u*(1-u)*(1-corr)));}
+ copy_n(x+chosen+hop,n-hop,y.data()+at+hop);
+ }
+ return out;
+}
+// Moving-source Doppler. Softly bound radial speeds close to the sonic limit.
+double dopplerRatio(double speed,double depth){
+ double b=.72*tanh(speed*depth/(34300.*.72));
+ return min(2.6,1./(1.+b));}
 struct Voice{
  PostChannel post[8];double duckEnv=0,compEnv=0,limGain=1;
  double releaseStep=0,lo=0,hi=0,drive=1,limit=1;
@@ -186,25 +226,38 @@ struct Voice{
  n=0;last=distance(route(v,0));ratio=1;
  for(int j=0;j<8;j++){u[j]={};u[j].seed=U(v[SEED])+j*3571;}
  // Align the energy of a single uninterrupted take to the pass marker.
- for(int j=0;j<8;j++)if(a[j]&&!v[at(j,MUTE)]&&v[at(j,TYPE)]==6){
+ for(int j=0;j<8;j++)if(a[j]&&!v[at(j,MUTE)]&&v[at(j,TYPE)]>=6){
  auto l=v.data()+at(j,0);auto g=v.data()+grain(j,0);auto&w=*a[j];
  double span=max(1.,(g[SCANEND]-min(g[SCANSTART],g[SCANEND]-1.))*.01*w.v.size());
  double pivot=span>=w.v.size()-1?w.focus:.5;
  double begin=clamp((l[POS]+(j>=4?v[IMPACTSHIFT]:0))*.01,0.,.99),dur=min(1-begin,l[RES]*.01);
  double elapsed=0,prev=last,r=1;
- for(int k=0;k<total*v[PASSAT]*.01;k++){
+ bool fit=l[TYPE]==7;
+ for(int k=0;k<(fit?total:total*v[PASSAT]*.01);k++){
  double t=double(k)/total,d=distance(route(v,t));
- r+=min(1.,1400/sr)*(clamp(1-(d-prev)*sr/343*v[DOP]*.01,.33,2.6)-r);prev=d;
+ r+=min(1.,380/sr)*(dopplerRatio((d-prev)*sr,v[DOP])-r);prev=d;
  double q=(t-begin)/dur;if(q<0||q>=1)continue;
  elapsed+=exp2((l[KEY]+hitPitch[j]+l[SWEEP]*(l[FLIP]?.5-q:q-.5))/12)*(j>=4&&v[DIRECTBUS]?1.:r)*w.hz/sr;}
- u[j].origin=(l[FLIP]?1-pivot:pivot)*span-elapsed;
+ if(fit){
+ int size=int(w.v.size());
+ int start=clamp(int(min(g[SCANSTART],g[SCANEND]-1.)*.01*size),0,size-1);
+ int end=clamp(int(g[SCANEND]*.01*size+.5),start+1,size);
+ int off=int((end-start-1)*l[OFFSET]*.01);
+ if(l[FLIP])end-=off;else start+=off;
+ if(elapsed>16000000.)throw length_error("fit buffer");
+ a[j]=fitTime(w,start,end,max(1,int(ceil(elapsed))));
+ v[grain(j,SCANSTART)]=0;v[grain(j,SCANEND)]=100;v[at(j,OFFSET)]=0;
+ }else u[j].origin=(l[FLIP]?1-pivot:pivot)*span-elapsed;
  }}
  Frame next(Frame*stems=nullptr){
  Frame o;if(n>=total)return o;Frame raw[8]{};double t=double(n)/total;
  auto b=route(v,t);double d=distance(b),speed=(d-last)*sr;last=d;
- ratio+=min(1.,1400/sr)*(clamp(1-speed/343*v[DOP]*.01,.33,2.6)-ratio);
+ ratio+=min(1.,380/sr)*(dopplerRatio(speed,v[DOP])-ratio);
  double pan=clamp(b.x*v[RANGE]/d*v[PAN]*.01,-1.,1.);
- double gain=vel*pow(10.,v[LEVEL]/20)*sqrt((v[CLOSEST]+.5)/(d+.5));
+ double radius=v[CLOSEST]+.5;
+ double gain=vel*pow(10.,v[LEVEL]/20)*pow(radius/(d+.5),.72);
+ // Cross-feed distant sources to avoid hard left/right jumps.
+ pan*=.8+.2*radius/(d+.5);
  double gl=gain*sqrt(1-pan),gr=gain*sqrt(1+pan);
  for(int j=0;j<8;j++){
  auto l=v.data()+at(j,0);if(l[MUTE]||(v[SOLO]&&v[SOLO]!=j+1))continue;
@@ -229,7 +282,8 @@ struct Voice{
  auto get=[&](double pos,double speed){
  return sampleAt(w,l[FLIP]?hi-1-pos:lo+pos,speed,lo,hi);};
  double off=l[OFFSET]*.01*span;
- if(ty==6)sig=get(z.origin+z.clock+off*(1-(l[FLIP]?1-w.focus:w.focus)),step);
+ if(ty==7)sig=get(z.clock,step);
+ else if(ty==6)sig=get(z.origin+z.clock+off*(1-(l[FLIP]?1-w.focus:w.focus)),step);
  else if(ty==4){
  if(j<4||z.clock+off<span)sig=get(fmod(z.clock+off,span),step);
  }else{
@@ -252,7 +306,7 @@ struct Voice{
  z.grain+=1000/(sr*l[GR]);}
  z.clock+=pitch*w.hz/sr;
  }
- double cut=min(sr*.44,l[CUT]*((ty==0||ty==3)?pitch:1)/(1+.002*v[AIR]*(direct?0:d-v[CLOSEST])));
+ double cut=min(sr*.44,l[CUT]*((ty==0||ty==3)?pitch:1)/(1+.0016*v[AIR]*(direct?0:d-v[CLOSEST])));
  double alpha=1-exp(-tau*cut/sr);z.lp+=alpha*(sig-z.lp);z.sideLP+=alpha*(side-z.sideLP);side=z.sideLP;
  double amp=env*pow(10.,l[VOL]/20)*weight(j,t);
  double m=z.lp*amp;double l0=direct?vel*pow(10.,v[LEVEL]/20):gl,r0=direct?l0:gr;

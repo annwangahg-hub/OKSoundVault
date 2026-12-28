@@ -32,7 +32,7 @@ void testClean(){
  // Reversing an excerpt must not read samples outside it.
  for(int i=0;i<48000;i++)a->v[i]=i>=4800&&i<14400?0.f:.3f;
  v[grain(1,SCANSTART)]=10;v[grain(1,SCANEND)]=30;v[at(1,FLIP)]=1;
- for(int type:{4,5,6}){v[at(1,TYPE)]=type;assert(render(&s,v)==0);}
+ for(int type:{4,5,6,7}){v[at(1,TYPE)]=type;assert(render(&s,v)==0);}
  float peaks[140]{};peaks[63]=.63f;
  okw_wave(&s,peaks,.85f);assert(s.bins[63]==.63f&&s.seconds>0);
  s.draw(nullptr,416,70,true);assert(s.trajectory);
@@ -41,7 +41,34 @@ void testClean(){
  s.setAudio(1,a,L"new.wav");assert(s.seconds==0);
  puts("anti-alias, grain continuity, reversed selection, preview PASS");
 }
+void testFit(){
+ Studio s;Audio a=make_shared<Sample>();a->hz=48000;
+ for(int i=0;i<12000;i++)a->v.push_back(.35*sin(tau*440*i/48000));
+ okw_follow(&s,&a,L"reference.wav",1);
+ assert(s.page==6);
+ for(int len:{97,3390,9600,12000,14667,48000,87649}){
+ auto y=fitTime(*a,0,12000,len);
+ assert(int(y->v.size())==len);
+ if(len<3300)continue;
+ int rising=0;double edge=0;
+ for(int i=1;i<len;i++){
+ assert(isfinite(y->v[i]));
+ rising+=y->v[i]>0&&y->v[i-1]<=0;
+ edge=max(edge,abs(double(y->v[i]-y->v[i-1])));}
+ printf("%d frames, %.3f Hz, peak delta %.5f\n",len,48000.*rising/len,edge);
+ assert(abs(48000.*rising/len-440)<48000./len+1.5);assert(edge<.05);}
+ for(int k=0;k<5;k++){
+ s.design(k);auto v=s.snap();assert(v[at(1,TYPE)]==7&&v[SOLO]==2&&s.request==7);
+ assert(render(&s,v)>0);
+ Voice z;z.start(v,s.samples(),48000,1);double mid[3]{};
+ for(int i=0;i<z.total;i++){auto f=z.next();mid[i*3/z.total]+=f.l*f.l+f.r*f.r;}
+ for(double m:mid)assert(m>.01);
+ assert(s.media[1]==a&&a->v.size()==12000);}
+ assert(dopplerRatio(0,80)==1&&dopplerRatio(-15,80)>1&&dopplerRatio(15,80)<1);
+ s.put(at(1,LOCK),1);auto before=s.snap();s.design(0);assert(s.request==8&&s.snap()==before);
+ puts("Fit, five profiles, locks and Doppler PASS");}
 int main(){
+ testFit();
  testClean();
  auto s=okw_new();assert(s);
  const Item*items=nullptr;int n=0;

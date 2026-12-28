@@ -34,7 +34,7 @@ enum Done{
 }
 struct Session{
  s:usize,pending:Option<Receiver<Result<Done,String>>>,cache:Option<tempfile::TempDir>,playing:Option<(Instant,f32,f32,u64)>,
- export:Option<PathBuf>,ids:[i64;8],monitor:f32,approved:bool,wait:Option<Instant>,following:bool,started:bool,
+ export:Option<PathBuf>,ids:[i64;8],monitor:f32,approved:bool,wait:Option<Instant>,following:bool,started:bool,refresh:Option<Instant>,
 }
 impl Drop for Session{fn drop(&mut self){if self.s!=0{unsafe{okw_free(self.s)}}}}
 fn base()->Result<PathBuf,String>{
@@ -117,13 +117,14 @@ impl Session{
  info(ui,format!("已加入 {} · 点「试听」 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
  Ok(Done::Printed(dir,n))=>{self.export=Some(dir);info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
  Ok(Done::Heard(tmp,pk,lufs,secs,job,volume,bins))=>{
- if MIX_JOB.load(Ordering::SeqCst)!=job||(ui.get_volume()-volume).abs()>0.001{info(ui,"素材或音量已改变，请重新试听");}
+ if self.refresh.is_some(){info(ui,"参数已更新，正在准备新的试听…");}
+ else if MIX_JOB.load(Ordering::SeqCst)!=job||(ui.get_volume()-volume).abs()>0.001{info(ui,"素材或音量已改变，请重新试听");}
  else if lufs.is_some_and(|l|l> -9.)&&!self.approved{
  self.approved=true;info(ui,format!("预计 {:.1} LUFS-I，超过 −9。请调低试听推子，或再次点击「试听」 确认。",lufs.unwrap()));}
  else if play_mix(Some(&tmp.path().join("monitor.wav"))){
  unsafe{okw_wave(self.s,bins.as_ptr(),secs)}
  self.monitor=volume;self.approved=false;self.cache=Some(tmp);self.playing=Some((Instant::now(),secs,pk,job));
- info(ui,format!("当前合成 · {:.1} dB 监听 · {} · 调参后重新试听",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
+ info(ui,format!("当前合成 · {:.1} dB 监听 · {} · 可在 Whoosh 预设页开启调参自动试听",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
  else{info(ui,"播放失败，请检查 Windows 默认设备");}}
  Err(msg)=>info(ui,msg)}
  self.draw(ui,0,0,0);
@@ -142,10 +143,16 @@ impl Session{
  else if self.pending.is_none() && t.elapsed().as_millis()>=260 && (ui.get_waveform_ready() || t.elapsed().as_secs()>15) {
  self.wait=None;self.run(c,ui,18,0,0);
  }}
- ui.set_who_running(self.wait.is_some()||self.pending.is_some()||self.playing.is_some());
+ if let Some(t)=self.refresh{
+ if !ui.get_who_visible() || self.wait.is_some(){self.refresh=None;}
+ else if self.pending.is_none()&&t.elapsed().as_millis()>=135{
+ self.refresh=None;self.stop();self.run(c,ui,7,0,0);
+ }}
+ ui.set_who_running(self.refresh.is_some()||self.wait.is_some()||self.pending.is_some()||self.playing.is_some());
  }
  fn run(&mut self,c:&Arc<Controller>,ui:&AppWindow,op:i32,x:i32,y:i32){
  if self.s==0{self.s=unsafe{okw_new()};if self.s==0{info(ui,"初始化失败");return}}
+ if matches!(op,0|7|8|10|14|16|17){self.refresh=None;}
  if op==10{self.wait=None;self.stop();ui.set_who_running(self.pending.is_some());ui.set_who_items(Default::default());return}
  if op==11{self.poll(c,ui);return}
  if matches!(op,0|16|17) && ui.get_who_follow(){
@@ -158,6 +165,11 @@ impl Session{
  if op<=3{
  let req=self.draw(ui,op,x,y);
  if op==0 {ui.set_who_running(self.pending.is_some());}
+ if req==9{
+ self.approved=false;
+ if self.wait.is_none(){self.refresh=Some(Instant::now());ui.set_who_running(true);}
+ return}
+ if req!=0{self.refresh=None;}
  cmd=match req{1=>7,2=>8,3=>14,4=>15,5=>{self.stop();for j in [0,2,3]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=self.ids[1];}}self.approved=false;info(ui,"已为可用层分配 Body 素材 · 保留独立 WAV 与锁定层");7},
  7=>{self.stop();self.approved=false;7},8=>{info(ui,"请先解锁 Body 层");return},
  6=>{info(ui,"请先选中一条 WAV 加载到 Body 层");return},_=>{if op==1||op==2{self.approved=false;}return}};
@@ -210,7 +222,7 @@ impl Session{
  }
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
- let session=std::cell::RefCell::new(Session{s:0,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false});
+ let session=std::cell::RefCell::new(Session{s:0,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
  ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){if let Ok(mut s)=session.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
 }
 
