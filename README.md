@@ -2,7 +2,7 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
-## 当前源码 v1.0.25 · Windows x64
+## 当前源码 v1.0.26 · Windows x64
 
 音效库、Whoosh 和 REAPER 联动共用这个仓库。直接从仓库根目录构建，步骤见 [BUILD.txt](BUILD.txt)。根目录里的历史压缩包和补丁供旧版本查阅。GitHub Releases 的安装包版本可能早于主分支。
 
@@ -10,6 +10,10 @@ Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://g
 - [Whoosh](Whoosh-zh.txt) 使用选中的本地 WAV 或框选片段。点击播放栏的 Whoosh 展开，再次点击收起。[控制逻辑](app/audiolib-desktop/src/whoosh.rs) 调用内置的 [C++ 引擎](app/audiolib-desktop/whoosh/)，无需安装独立插件。
 - [REAPER 工具](tools/reaper/) 包含导入、替换和分层脚本。[Dock](tools/reaper/dock/README.txt) 为可选的 Windows 停靠扩展，复用当前客户端窗口。
 - 音频处理与索引分别位于 [audiolib-audio](crates/audiolib-audio/) 和 [audiolib-db](crates/audiolib-db/)。开发时请保留用户目录中的素材库、缓存和本机配置，不要提交到 Git。
+
+### v1.0.26
+
+Whoosh 按钮与工作区居中。可把 Body 的同一条 WAV 快速分到四层，进行波形交叉或随机混合。新增分层颗粒参数、撞击侧链避让、速度曲线、按 BPM 或帧数定长、后期效果和声像居中。参阅 [操作说明](Whoosh-zh.txt)。现有 .okw 预设可读取，新参数另存后需要 1.0.26 或以上版本。
 
 ### v1.0.22 至 v1.0.25
 

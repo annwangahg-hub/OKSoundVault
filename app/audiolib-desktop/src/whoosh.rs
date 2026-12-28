@@ -7,6 +7,8 @@ unsafe extern "C"{
  fn okw_new()->usize;
  fn okw_free(s:usize);
  fn okw_sel(s:usize)->i32;
+ fn okw_repeat(s:usize)->bool;
+ fn okw_linked(s:usize,j:i32)->bool;
  fn okw_locked(s:usize,j:i32)->bool;
  fn okw_peak(s:usize,pk:f32,t:f32);
  fn okw_reset(s:usize);
@@ -31,7 +33,7 @@ enum Done{
 }
 struct Session{
  s:usize,pending:Option<Receiver<Result<Done,String>>>,cache:Option<tempfile::TempDir>,playing:Option<(Instant,f32,f32,u64)>,
- export:Option<PathBuf>,ids:[i64;8],approved:bool,wait:Option<Instant>,following:bool,started:bool,
+ export:Option<PathBuf>,ids:[i64;8],monitor:f32,approved:bool,wait:Option<Instant>,following:bool,started:bool,
 }
 impl Drop for Session{fn drop(&mut self){if self.s!=0{unsafe{okw_free(self.s)}}}}
 fn base()->Result<PathBuf,String>{
@@ -105,18 +107,18 @@ impl Session{
  if automatic {
  if self.wait.is_none() && ui.get_who_follow() && ui.get_who_visible() && c.selected.lock().unwrap().as_ref().map(|r|r.id)==Some(id) && !unsafe{okw_locked(self.s,1)}{
  unsafe{okw_follow(self.s,a.0,wide(&path).as_ptr(),(!self.started) as i32)};
- self.started=true;self.export=None;self.ids[1]=id;self.draw(ui,0,0,0);self.run(c,ui,7,0,0);return
+ self.started=true;self.export=None;self.ids[1]=id;for j in [0,2,3]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=id;}}self.draw(ui,0,0,0);self.run(c,ui,7,0,0);return
  }
  }else if unsafe{okw_locked(self.s,j)}{info(ui,"此层已锁定");}else{
  unsafe{okw_put(self.s,a.0,j,wide(&path).as_ptr())};self.ids[j as usize]=id;
- info(ui,format!("已加入 {} · 点 PLAY 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
- Ok(Done::Printed(dir,n))=>{self.export=Some(dir);info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。Show files 打开目录。"));}
+ info(ui,format!("已加入 {} · 点「试听」 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
+ Ok(Done::Printed(dir,n))=>{self.export=Some(dir);info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
  Ok(Done::Heard(tmp,pk,lufs,secs,job,volume))=>{
  if MIX_JOB.load(Ordering::SeqCst)!=job||(ui.get_volume()-volume).abs()>0.001{info(ui,"素材或音量已改变，请重新试听");}
  else if lufs.is_some_and(|l|l> -9.)&&!self.approved{
- self.approved=true;info(ui,format!("预计 {:.1} LUFS-I，超过 −9。请调低试听推子，或再次点击 PLAY 确认。",lufs.unwrap()));}
+ self.approved=true;info(ui,format!("预计 {:.1} LUFS-I，超过 −9。请调低试听推子，或再次点击「试听」 确认。",lufs.unwrap()));}
  else if play_mix(Some(&tmp.path().join("monitor.wav"))){
- self.approved=false;self.cache=Some(tmp);self.playing=Some((Instant::now(),secs,pk,job));
+ self.monitor=volume;self.approved=false;self.cache=Some(tmp);self.playing=Some((Instant::now(),secs,pk,job));
  info(ui,format!("当前合成 · {:.1} dB 监听 · {} · 调参后重新试听",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
  else{info(ui,"播放失败，请检查 Windows 默认设备");}}
  Err(msg)=>info(ui,msg)}
@@ -124,7 +126,11 @@ impl Session{
  }
  if let Some((start,dur,pk,job))=self.playing{
  let t=start.elapsed().as_secs_f32()/dur;
- if t>=1. || MIX_JOB.load(Ordering::SeqCst)!=job{self.playing=None;unsafe{okw_reset(self.s)}}else{unsafe{okw_peak(self.s,pk,t)}}
+ if t>=1. && MIX_JOB.load(Ordering::SeqCst)==job && unsafe{okw_repeat(self.s)} &&
+ self.wait.is_none() && self.pending.is_none() && ui.get_who_visible() && (ui.get_volume()-self.monitor).abs()<0.001 &&
+ self.cache.as_ref().is_some_and(|tmp|play_mix(Some(&tmp.path().join("monitor.wav")))){
+ self.playing=Some((Instant::now(),dur,pk,job));unsafe{okw_peak(self.s,pk,0.)}
+ }else if t>=1. || MIX_JOB.load(Ordering::SeqCst)!=job{self.playing=None;unsafe{okw_reset(self.s)}}else{unsafe{okw_peak(self.s,pk,t)}}
  self.draw(ui,0,0,0);
  }
  if let Some(t)=self.wait {
@@ -148,7 +154,8 @@ impl Session{
  if op<=3{
  let req=self.draw(ui,op,x,y);
  if op==0 {ui.set_who_running(self.pending.is_some());}
- cmd=match req{1=>7,2=>8,3=>14,4=>15,_=>{if op==1||op==2{self.approved=false;}return}};
+ cmd=match req{1=>7,2=>8,3=>14,4=>15,5=>{self.stop();for j in [0,2,3]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=self.ids[1];}}self.approved=false;info(ui,"已为可用层分配 Body 素材 · 保留独立 WAV 与锁定层");7},
+ 6=>{info(ui,"请先选中一条 WAV 加载到 Body 层");return},_=>{if op==1||op==2{self.approved=false;}return}};
  }
  if cmd==14||cmd==7&&self.playing.is_some(){self.stop();self.draw(ui,0,0,0);info(ui,"已停止试听");return}
  if self.pending.is_some(){info(ui,"正在处理，请稍候");return}
@@ -156,7 +163,7 @@ impl Session{
  let Some(dir)=&self.export else{info(ui,"请先导出分轨");return};
  if cmd==15{let _=std::process::Command::new("explorer.exe").arg(dir).spawn();return}
  if cmd==9{let exe=Path::new(r"C:\Program Files\REAPER (x64)\reaper.exe");
- if std::process::Command::new(exe).arg("-newtab").arg(dir.join("Whoosh.rpp")).spawn().is_err(){info(ui,"请从 Show files 打开 Whoosh.rpp");}return}
+ if std::process::Command::new(exe).arg("-newtab").arg(dir.join("Whoosh.rpp")).spawn().is_err(){info(ui,"请从 「打开目录」 打开 Whoosh.rpp");}return}
  let mut paths=if cmd==12{vec![dir.join("01_Mix.wav")]}else{
  std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.file_name().is_some_and(|x|x.to_string_lossy().starts_with("01_")&&x!="01_Mix.wav"&&x.to_string_lossy().ends_with(".wav"))).collect::<Vec<_>>()};
  paths.sort();if !paths.is_empty(){let _=audiolib_windows::drag_files(&paths);crate::window_repaint::finish_native_drag(ui.window());}return
@@ -198,7 +205,7 @@ impl Session{
  }
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
- let session=std::cell::RefCell::new(Session{s:0,pending:None,cache:None,playing:None,export:None,ids:[0;8],approved:false,wait:None,following:false,started:false});
+ let session=std::cell::RefCell::new(Session{s:0,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false});
  ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){if let Ok(mut s)=session.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
 }
 

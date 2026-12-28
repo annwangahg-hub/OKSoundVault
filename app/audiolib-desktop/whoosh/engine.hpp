@@ -50,11 +50,32 @@ const char* slots[]={"Air","Body","Texture","Magic","Start","Lift","Pass","End"}
 const char* sounds[]={"Steel edge","Silk fan","Heavy blade","Arrow","Spirit","Boomerang"};
 enum{TIME,PATH,RANGE,CLOSEST,DOP,PAN,AIR,LEVEL,REV,SEED,SOLO,TRIG,MODE,SENS,LOCKPATH,GLOBAL};
 enum{TYPE,VOL,KEY,SWEEP,CUT,ATT,DEC,SUS,REL,FLIP,LOCK,MUTE,POS,GR,OFFSET,RES,STRIDE};
-constexpr int XY=GLOBAL+8*STRIDE,N=XY+10;
+constexpr int XY=GLOBAL+8*STRIDE,OLDN=XY+10;
+enum {BLEND=OLDN,DEPTH,CYCLES,FIRST,ROTATE,AUTOPHASE,DUCK,RECOVER,BALANCE,DIRECTBUS,IMPACTSHIFT,IMPACTDETUNE,
+ PASSAT,BEND,CENTERED,FADEINP,FADEOUTP,TEMPO,BEATS,SYNCBEAT,FRAMERATE,FRAMECOUNT,SYNCFRAME,
+ DLYMIX,DLYTIME,FEEDBACKAMT,MODULATION,TREMRATE,TREMDEPTH,BASS,TREBLE,DRIVEAMT,COMPAMT,CEILING,FXOFF,
+ GRANBASE};
+enum {DENSITY,JITTER,PVAR,SPREAD,SCANSTART,SCANEND,GS};
+constexpr int N=GRANBASE+8*GS;
+int grain(int j,int k){return GRANBASE+j*GS+k;}
+
 int at(int j,int p){return GLOBAL+j*STRIDE+p;}
 Par info(int i){
  static Par g[]={{"Length ms",80,4000,620},{"Motion",0,7,1,true},{"Range m",1,45,10},{"Near m",.2,12,1.5},{"Doppler %",0,150,78},{"Width %",0,100,85},{"Air loss %",0,100,55},{"Output dB",-48,6,-8},{"Reverse path",0,1,0,true},{"Seed",1,999999,52,true},{"Solo (0 off)",0,8,0,true},{"Fire",0,1,0,true},{"Input",0,2,0,true},{"Trigger dB",-72,-6,-36},{"Lock path",0,1,1,true}};
  if(i<GLOBAL)return g[i];
+ if(i>=GRANBASE){
+ static Par gr[]={{"Density",2,8,3,true},{"Jitter ms",0,180,0},{"Pitch ± st",0,12,0},{"Spread %",0,100,0},{"From %",0,99,0},{"To %",1,100,100}};
+ return gr[(i-GRANBASE)%GS];}
+ if(i>=OLDN){
+ static Par ext[]={
+ {"Blend",0,2,0,true},{"Depth %",0,100,85},{"Cycles",.25,5,1},{"First",1,4,1,true},{"Rotate",0,1,0,true},{"Phase",0,100,0},
+ {"Duck dB",0,36,0},{"Release ms",10,600,125},{"Impact %",0,100,50},{"Direct",0,1,0,true},{"Shift %",-40,40,0},{"Hit ± st",0,12,0},
+ {"Pass %",10,90,50},{"Curve",-90,90,0},{"Center",0,1,0,true},{"Fade in %",0,50,1},{"Fade out %",0,50,2},
+ {"BPM",60,240,120,true},{"Beats",.5,4,1},{"Sync",0,1,0,true},{"FPS",24,60,30,true},{"Frames",5,96,24,true},{"Frames on",0,1,0,true},
+ {"Delay %",0,80,0},{"Delay ms",2,320,80},{"Feedback %",0,85,25},{"Mod ms",0,12,0},{"Trem Hz",.5,24,5},{"Trem %",0,100,0},
+ {"Low dB",-18,18,0},{"High dB",-18,18,0},{"Drive dB",0,24,0},{"Comp %",0,100,0},{"Limit dB",-18,0,-1},{"Bypass",0,1,0,true}};
+ static_assert(sizeof(ext)/sizeof(Par)==GRANBASE-OLDN);
+ return ext[i-OLDN];}
  if(i>=XY)return {(i-XY)%2?"Y":"X",-1,1,(i-XY)%2?.1:((i-XY)/2-2)*.46};
  int j=(i-GLOBAL)/STRIDE;
  Par l[]={{"Source",0,5,double(j<4?j:j==6?2:0),true},{"Level dB",-60,3,double(j<4?-6-3*j:-18)},{"Pitch st",-24,24,0},{"Glide st",-36,36,-4},{"Lowpass Hz",80,20000,double(j==1?600:9200)},{"Attack %",.1,90,j<4?35.:1.},{"Decay %",.1,80,12},{"Sustain %",0,100,j<4?72.:28.},{"Release %",1,95,j<4?50.:80.},{"Reverse",0,1,0,true},{"Lock",0,1,0,true},{"Mute",0,1,double(j>=4&&j!=6),true},{"Time %",0,99,j<4?0.:(j==4?0.:j==5?30.:j==6?50.:86.)},{"Grain ms",5,160,43},{"Start %",0,99,0},{"Duration %",1,100,j<4?100.:14.}};
@@ -78,7 +99,17 @@ void vary(Params&v,U&s,int only=-1){
  if(only<0&&!v[LOCKPATH]){v[PATH]=s%7;v[RANGE]=4+12*(1+noise(s));v[REV]=s&1;}
 }
 struct Point{double x,y;};
+double lengthMs(const Params&v){
+ if(v[SYNCFRAME])return 1000*v[FRAMECOUNT]/v[FRAMERATE];
+ if(v[SYNCBEAT])return 60000*v[BEATS]/v[TEMPO];
+ return v[TIME];}
+double passTime(const Params&v,double t){
+ double c=v[PASSAT]*.01;
+ double z=t<c?t/c:(1-t)/(1-c);
+ double u=z+v[BEND]*.01*z*(1-z);
+ return t<c?.5*u:1-.5*u;}
 Point route(const Params&v,double t){
+ t=passTime(v,t);
  if(v[REV])t=1-t;
  double x=2*t-1,y=0;
  switch(int(v[PATH])){
@@ -90,14 +121,56 @@ Point route(const Params&v,double t){
 }
 struct Frame{double l=0,r=0;};
 struct Unit{double ph=0,lp=0,sm=0,clock=0,grain=0;U seed=0;};
+struct PostChannel {
+ vector<Frame> ring; Frame low{},mid{};
+ Frame process(Frame f,const Params&v,int n,double sr,double delay,double trem,double lo,double hi){
+ if(v[FXOFF])return f;
+ if(v[DLYMIX]>0){
+ int len=int(ring.size()),idx=n%len;double p=idx+len-delay;
+ int m=int(p);double r=p-m;Frame a=ring[m%len],b=ring[(m+1)%len];
+ Frame echo{a.l+(b.l-a.l)*r,a.r+(b.r-a.r)*r};
+ ring[idx]={f.l+echo.l*v[FEEDBACKAMT]*.01,f.r+echo.r*v[FEEDBACKAMT]*.01};
+ f.l+=v[DLYMIX]*.01*(echo.l-f.l);f.r+=v[DLYMIX]*.01*(echo.r-f.r);
+ }
+ auto filter=[&](double x,double&l,double&m){
+ l+=.025*(x-l);m+=.445*(x-m);return (x+l*lo+(x-m)*hi)*trem;};
+ return {filter(f.l,low.l,mid.l),filter(f.r,low.r,mid.r)};
+ }
+};
 struct Voice{
+ PostChannel post[8];double duckEnv=0,compEnv=0,limGain=1;
+ double releaseStep=0,lo=0,hi=0,drive=1,limit=1;
+ double hitPitch[8]{};
+ int order[4]{},active=0;
+ double weight(int j,double t){
+ if(!v[BLEND]||active<2||j>=4)return 1;
+ double phase=order[j]*1.-v[AUTOPHASE]*.01*active;
+ double w=0;
+ if(v[BLEND]==1){
+ double x=phase-t*v[CYCLES]*active;
+ x-=round(x/active)*active;w=cos(min(abs(x),1.)*tau*.25);
+ }else{
+ double x=t*v[CYCLES]*4;double k=floor(x);double u=x-k;u=u*u*(3-2*u);
+ auto pick=[&](int a){U seed=U(v[SEED])+U(a)*197101u+U(j)*731257u;noise(seed);return .5+.5*noise(seed);};
+ w=pick(int(k))*(1-u)+pick(int(k)+1)*u;
+ }
+ return 1.+(w-1.)*v[DEPTH]*.01;
+ }
+
  Params v{};array<Audio,8>a;Unit u[8]{};double sr=48000,last=0,ratio=1,vel=1;int n=0,total=0;
  double distance(Point b){return sqrt(v[CLOSEST]*v[CLOSEST]+v[RANGE]*v[RANGE]*(b.x*b.x+b.y*b.y));}
  void start(const Params&p,const array<Audio,8>&wav,double rate,double velocity){
- v=p;a=wav;sr=rate;vel=velocity;total=int(sr*v[TIME]*.001+.5);n=0;last=distance(route(v,0));ratio=1;
+ v=p;a=wav;sr=rate;vel=velocity;total=int(sr*lengthMs(v)*.001+.5);
+ active=0;duckEnv=compEnv=0;limGain=1;
+ for(int k=0;k<4;k++){int j=(int(v[FIRST])-1+k)%4;if(!v[at(j,MUTE)]&&(!v[SOLO]||v[SOLO]==j+1))order[j]=active++;}
+ releaseStep=exp(-1000/(sr*v[RECOVER]));lo=pow(10.,v[BASS]/20)-1;hi=pow(10.,v[TREBLE]/20)-1;
+ drive=pow(10.,v[DRIVEAMT]/20);limit=pow(10.,v[CEILING]/20);
+ for(int j=0;j<8;j++){post[j]=PostChannel{};if(v[DLYMIX]>0)post[j].ring.resize(int(.35*sr)+4);
+ U z=U(v[SEED])+j*374983u;noise(z);hitPitch[j]=j>=4&&!v[at(j,LOCK)]?noise(z)*v[IMPACTDETUNE]:0;}
+ n=0;last=distance(route(v,0));ratio=1;
  for(int j=0;j<8;j++){u[j]={};u[j].seed=U(v[SEED])+j*3571;}}
  Frame next(Frame*stems=nullptr){
- Frame o;if(n>=total)return o;double t=double(n)/total;
+ Frame o;if(n>=total)return o;Frame raw[8]{};double t=double(n)/total;
  auto b=route(v,t);double d=distance(b),speed=(d-last)*sr;last=d;
  ratio+=min(1.,1400/sr)*(clamp(1-speed/343*v[DOP]*.01,.33,2.6)-ratio);
  double pan=clamp(b.x*v[RANGE]/d*v[PAN]*.01,-1.,1.);
@@ -105,9 +178,11 @@ struct Voice{
  double gl=gain*sqrt(1-pan),gr=gain*sqrt(1+pan);
  for(int j=0;j<8;j++){
  auto l=v.data()+at(j,0);if(l[MUTE]||(v[SOLO]&&v[SOLO]!=j+1))continue;
- double begin=l[POS]*.01,duration=min(1-begin,l[RES]*.01),q=(t-begin)/duration;if(q<0||q>=1)continue;
+ double begin=clamp((l[POS]+(j>=4?v[IMPACTSHIFT]:0))*.01,0.,.99),duration=min(1-begin,l[RES]*.01),q=(t-begin)/duration;if(q<0||q>=1)continue;
  Unit&z=u[j];int ty=int(l[TYPE]);double curve=l[FLIP]?1-q:q;
- double pitch=exp2((l[KEY]+l[SWEEP]*(curve-.5))/12)*ratio;
+ bool direct=j>=4&&v[DIRECTBUS];
+ double pitch=exp2((l[KEY]+hitPitch[j]+l[SWEEP]*(curve-.5))/12)*(direct?1.:ratio);
+ double side=0;
  double env=min(1.,100*q/l[ATT])*(1-(1-l[SUS]*.01)*sat((100*q-l[ATT])/l[DEC]))*min(1.,100*(1-q)/l[REL]);
  double sig=0;
  if(ty<4){
@@ -117,22 +192,56 @@ struct Voice{
  if(ty==0)sig=r;else if(ty==1)sig=.58*sin(z.ph)+.42*r;else if(ty==2)sig=.59*sin(z.ph+2.7*sin(z.ph*3)+.93*sin(z.ph*5))+.13*r;else sig=r*(.35+min(.65,6*abs(z.sm)))+.22*sin(z.ph)*z.sm;
  }else if(a[j]){
  auto&w=*a[j];int size=int(w.v.size());
- auto get=[&](double pos){pos+=l[OFFSET]*.01*size;pos-=floor(pos/size)*size;if(l[FLIP])pos=size-1-pos;if(pos<0)pos+=size;int i=min(size-1,int(pos));double f=pos-i;return w.v[i]*(1-f)+w.v[i+1==size?0:i+1]*f;};
+ auto g=v.data()+grain(j,0);
+ double left=min(g[SCANSTART],g[SCANEND]-1.)*.01*size,span=max(1.,g[SCANEND]*.01*size-left);
+ auto get=[&](double pos){pos+=l[OFFSET]*.01*span;pos-=floor(pos/span)*span;pos+=left;if(l[FLIP])pos=size-1-pos;if(pos<0)pos+=size;int i=min(size-1,int(pos));double f=pos-i;return w.v[i]*(1-f)+w.v[i+1==size?0:i+1]*f;};
  if(ty==4){
- double loop=fmod(z.clock+l[OFFSET]*.01*size,double(size)),fade=min(size*.04,w.hz*.001);
- sig=get(z.clock)*sat(min(loop,size-loop)/max(1.,fade));
- }else {
- double len=l[GR]*.001*w.hz,h=z.grain-floor(z.grain),k=h<.5?h+.5:h-.5,blend=.5-.5*cos(tau*h);
- double pivot=j==1?w.focus:.5;
- double scan=(q<.5?2*q*pivot:pivot+2*(q-.5)*(1-pivot))*size;
- double delta=pitch-2*(q<.5?pivot:1-pivot)*size/(duration*total)*sr/w.hz;sig=get(scan+(h-.5)*len*delta)*blend+get(scan+(k-.5)*len*delta)*(1-blend);
+ double loop=fmod(z.clock+l[OFFSET]*.01*span,span),fade=min(span*.04,w.hz*.001);
+ if(j<4||z.clock<span) sig=get(z.clock)*sat(min(loop,span-loop)/max(1.,fade));
+ }else{
+ int density=int(g[DENSITY]);double len=l[GR]*.001*w.hz;
+ double pivot=j==1&&span>=size-1?w.focus:.5;
+ double scan=(q<.5?2*q*pivot:pivot+2*(q-.5)*(1-pivot))*span;
+ double rate=2*(q<.5?pivot:1-pivot)*span/(duration*total)*sr/w.hz;
+ for(int k=0;k<density;k++){
+ double pos=z.grain+double(k)/density,h=pos-floor(pos),blend=(1-cos(tau*h))/density;
+ U seed=U(v[SEED])+U(j)*74173u+U(floor(pos))*982981u+U(k)*60103u;
+ noise(seed);double jitter=noise(seed)*g[JITTER]*.001*w.hz,detune=exp2(noise(seed)*g[PVAR]/12.);
+ double y=get(scan+(h-.5)*len*(pitch*detune-rate)+jitter)*blend;
+ sig+=y;side+=y*noise(seed)*g[SPREAD]*.01;
+ }
  z.grain+=1000/(sr*l[GR]);}
  z.clock+=pitch*w.hz/sr;
  }
- double cut=min(sr*.44,l[CUT]*((ty==0||ty==3)?pitch:1)/(1+.002*v[AIR]*(d-v[CLOSEST])));
+ double cut=min(sr*.44,l[CUT]*((ty==0||ty==3)?pitch:1)/(1+.002*v[AIR]*(direct?0:d-v[CLOSEST])));
  z.lp+=(1-exp(-tau*cut/sr))*(sig-z.lp);
- double m=z.lp*env*pow(10.,l[VOL]/20);
- Frame f{m*gl,m*gr};if(stems)stems[j]=f;o.l+=f.l;o.r+=f.r;}
+ double amp=env*pow(10.,l[VOL]/20)*weight(j,t);
+ double m=z.lp*amp;double l0=direct?vel*pow(10.,v[LEVEL]/20):gl,r0=direct?l0:gr;
+ raw[j]={(m-side*amp)*l0,(m+side*amp)*r0};
+ }
+ double key=0;for(int j=4;j<8;j++)key=max(key,max(abs(raw[j].l),abs(raw[j].r)));
+ duckEnv=max(duckEnv*releaseStep, min(1.,key*24.));
+ double duck=pow(10.,-v[DUCK]*duckEnv/20);
+ double fade=min(1.,min((100.*t)/max(.0001,v[FADEINP]),(100.*(total-n-1)/total)/max(.0001,v[FADEOUTP])));
+ double delay=clamp(v[DLYTIME]+v[MODULATION]*sin(tau*.6*n/sr),1.,340.)*.001*sr;
+ double trem=1-v[TREMDEPTH]*.005*(1-cos(tau*v[TREMRATE]*n/sr));
+ for(int j=0;j<8;j++){
+ if(v[at(j,MUTE)]||(v[SOLO]&&v[SOLO]!=j+1))continue;
+ double f=j<4?duck*min(1.,2-v[BALANCE]*.02):min(1.,v[BALANCE]*.02);
+ auto x=post[j].process({raw[j].l*f,raw[j].r*f},v,n,sr,delay,trem,lo,hi);
+ if(v[CENTERED])x.l=x.r=.5*(x.l+x.r);
+ raw[j]=x;o.l+=x.l;o.r+=x.r;
+ }
+ double peak=max(abs(o.l),abs(o.r));gain=fade;
+ if(!v[FXOFF]){
+ if(drive>1.&&peak>1e-10){double d=tanh(peak*drive)/peak;gain*=d;peak*=d;}
+ compEnv=max(peak,compEnv*.9997);
+ if(compEnv>.125)gain*=pow(.125/compEnv,v[COMPAMT]*.008);
+ }
+ double pk=max(abs(o.l),abs(o.r))*gain;
+ limGain=min(limGain+(1-limGain)*.00035,limit/max(1.e-10,pk));gain*=limGain;
+ if(stems)for(int j=0;j<8;j++)stems[j]={raw[j].l*gain,raw[j].r*gain};
+ o.l*=gain;o.r*=gain;
  ++n;return o;
  }
 };

@@ -4413,7 +4413,7 @@ export component AppWindow inherits Window {
         width: root.compact-studio || root.who-visible ? 18px : 0px;
         x: parent.width - self.width; y: 0px;
         height: max(0px, parent.height - root.application-footer-height);
-        property <length> viewport-height: max(self.height, root.workspace-span + (root.who-visible ? root.who-height : root.compact-studio && root.fx-visible ? root.studio-body : 0px));
+        property <length> viewport-height: max(self.height, root.workspace-span + (root.who-visible ? root.who-height + root.who-pad : root.compact-studio && root.fx-visible ? root.studio-body : 0px));
         property <length> viewport-y: 0px;
         property <length> travel: max(1px, self.height - thumb.height);
         property <length> extent: max(0px,self.viewport-height - self.height);
@@ -6616,7 +6616,7 @@ export component AppWindow inherits Window {
         }
     } 
     if root.who-visible: Rectangle {
-        x: (parent.width - self.width) / 2; y: root.workspace-span;
+        x: (root.width - self.width) / 2; y: root.workspace-span;
         width: parent.width - 24px; height: root.who-height;
         background: #191b1e; border-radius: 7px;
         HorizontalLayout {
@@ -6636,7 +6636,7 @@ export component AppWindow inherits Window {
             }
             FxKey {caption:"收起 ×";clicked=>{root.who-visible=false;}}
         }
-        Text {x:12px;y:35px;width:parent.width - 24px;height:27px;text:root.who-status;overflow:elide;color:#b4c2c8;font-size:13px;vertical-alignment:center;}
+        Text {x:12px;y:35px;width:parent.width - 24px;height:27px;text:root.who-status;horizontal-alignment:center;overflow:elide;color:#b4c2c8;font-size:13px;vertical-alignment:center;}
         board := Rectangle {
             x: 0px; y: 62px; width: parent.width; height: 612px;
             clip:true;
@@ -6648,7 +6648,7 @@ export component AppWindow inherits Window {
                 border-radius: it.tall >= 25 && it.span > 24 ? 5px : 0px;
                 background: it.style < 0 ? it.tint : transparent;
                 if it.style >= 0: Text {
-                    text:it.label; color:it.tint; vertical-alignment:center; overflow:elide;
+                    x:0px; y:0px; width:parent.width; height:parent.height; text:it.label; color:it.tint; vertical-alignment:center; overflow:elide;
                     horizontal-alignment: it.alignment == 1 ? center : it.alignment == 2 ? right : left;
                     font-size: it.style == 2 ? 17px : board.width < 930px ? 11px : 13px;
                     font-weight: it.style > 0 ? 600 : 400;
@@ -10125,7 +10125,8 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
     private property <length> studio-growth: 0px;
     private property <length> workspace-span: max(0px, studio-rail.height - root.studio-growth);
     private property <length> who-height: 680px;
-    private property <length> studio-overflow: max(0px,(root.who-visible ? root.who-height : root.studio-body) - root.studio-growth);
+    private property <length> who-pad: max(0px,(studio-rail.height - root.who-height) / 2);
+    private property <length> studio-overflow: max(0px,(root.who-visible ? root.who-height + root.who-pad : root.studio-body) - root.studio-growth);
     private property <length> studio-body: 473px;
     private property <length> dock-reserve: root.compact-studio ? max(30px, Theme.font(15) + 12px) : 0px;
 

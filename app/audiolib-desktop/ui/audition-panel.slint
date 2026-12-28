@@ -1607,7 +1607,7 @@ component ClassicAuditionPanel inherits Rectangle {
                 width: 65px * Theme.ui-scale; height: 24px * Theme.ui-scale; y: (parent.height - self.height) / 2;
                 checkable: true; active: root.who-open; label: "Whoosh"; hint: root.who-open ? "收起 Whoosh，返回素材库" : "展开 Whoosh";
                 clicked => { root.open-whoosh(); }
-                Text {text: root.who-open ? "Whoosh ▴" : "Whoosh"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
+                Text {x: 0px; y: 0px; width: parent.width; height: parent.height; text: "Whoosh"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
             }
             Rectangle { horizontal-stretch: 1; }
             LocateSoundButton {
@@ -2086,7 +2086,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
                 width: 65px * Theme.ui-scale; height: 24px * Theme.ui-scale; y: (parent.height - self.height) / 2;
                 checkable: true; active: root.who-open; label: "Whoosh"; hint: root.who-open ? "收起 Whoosh，返回素材库" : "展开 Whoosh";
                 clicked => { root.open-whoosh(); }
-                Text {text: root.who-open ? "Whoosh ▴" : "Whoosh"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
+                Text {x: 0px; y: 0px; width: parent.width; height: parent.height; text: "Whoosh"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
             }
                 Rectangle { width: 1px; height: 14px * Theme.ui-scale; y: (parent.height - self.height) / 2; background: Theme.border; }
                 Tool { width: 22px * Theme.ui-scale; height: 24px * Theme.ui-scale; subtle: true; symbol: "−"; symbol-size: Theme.font(14); label: root.chinese ? "缩小波形" : "Zoom out"; enabled: root.waveform-progress >= 1 && root.ready && root.zoom > 1; clicked => { root.zoom-change(0.5); } }
