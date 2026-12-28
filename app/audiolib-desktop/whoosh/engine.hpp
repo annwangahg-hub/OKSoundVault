@@ -45,7 +45,7 @@ Audio readwav(const wchar_t*path){
 }
 struct Par {const char*name;double lo,hi,def;bool step=false;};
 const char* motion[]={"Linear","Arc","Orbit","Spiral","Approach","Depart","Return","Custom"};
-const char* osc[]={"Air","Body","Metal FM","Silk","WAV","Grain"};
+const char* osc[]={"Air","Body","Metal FM","Silk","WAV","Grain","Clean"};
 const char* slots[]={"Air","Body","Texture","Magic","Start","Lift","Pass","End"};
 const char* sounds[]={"Steel edge","Silk fan","Heavy blade","Arrow","Spirit","Boomerang"};
 enum{TIME,PATH,RANGE,CLOSEST,DOP,PAN,AIR,LEVEL,REV,SEED,SOLO,TRIG,MODE,SENS,LOCKPATH,GLOBAL};
@@ -78,7 +78,7 @@ Par info(int i){
  return ext[i-OLDN];}
  if(i>=XY)return {(i-XY)%2?"Y":"X",-1,1,(i-XY)%2?.1:((i-XY)/2-2)*.46};
  int j=(i-GLOBAL)/STRIDE;
- Par l[]={{"Source",0,5,double(j<4?j:j==6?2:0),true},{"Level dB",-60,3,double(j<4?-6-3*j:-18)},{"Pitch st",-24,24,0},{"Glide st",-36,36,-4},{"Lowpass Hz",80,20000,double(j==1?600:9200)},{"Attack %",.1,90,j<4?35.:1.},{"Decay %",.1,80,12},{"Sustain %",0,100,j<4?72.:28.},{"Release %",1,95,j<4?50.:80.},{"Reverse",0,1,0,true},{"Lock",0,1,0,true},{"Mute",0,1,double(j>=4&&j!=6),true},{"Time %",0,99,j<4?0.:(j==4?0.:j==5?30.:j==6?50.:86.)},{"Grain ms",5,160,43},{"Start %",0,99,0},{"Duration %",1,100,j<4?100.:14.}};
+ Par l[]={{"Source",0,6,double(j<4?j:j==6?2:0),true},{"Level dB",-60,3,double(j<4?-6-3*j:-18)},{"Pitch st",-24,24,0},{"Glide st",-36,36,-4},{"Lowpass Hz",80,20000,double(j==1?600:9200)},{"Attack %",.1,90,j<4?35.:1.},{"Decay %",.1,80,12},{"Sustain %",0,100,j<4?72.:28.},{"Release %",1,95,j<4?50.:80.},{"Reverse",0,1,0,true},{"Lock",0,1,0,true},{"Mute",0,1,double(j>=4&&j!=6),true},{"Time %",0,99,j<4?0.:(j==4?0.:j==5?30.:j==6?50.:86.)},{"Grain ms",5,160,43},{"Start %",0,99,0},{"Duration %",1,100,j<4?100.:14.}};
  return l[(i-GLOBAL)%STRIDE];
 }
 using Params=array<double,N>;
@@ -120,7 +120,23 @@ Point route(const Params&v,double t){
  return {x,y};
 }
 struct Frame{double l=0,r=0;};
-struct Unit{double ph=0,lp=0,sm=0,clock=0,grain=0;U seed=0;};
+// Hann-windowed sinc, with a narrower passband at high playback speeds.
+double sampleAt(const Sample&w,double x,double step,int lo,int hi){
+ if(x<lo||x>=hi)return 0;
+ static const auto lut=[]{
+  array<double,4097> a{};a[0]=1;
+  for(int i=1;i<=4096;i++){double z=i/512.;a[i]=sin(tau*.5*z)/(tau*.5*z)*(.5+.5*cos(tau*z/16));}
+  return a;}();
+ double fc=min(1.,.94/max(.01,step)),sum=0,norm=0;
+ int radius=min(96,int(ceil(8/fc)));
+ for(int k=max(lo,int(x)-radius+1);k<min(hi,int(x)+radius+1);k++){
+  double z=abs(k-x)*fc*512;if(z>=4096)continue;
+  int i=int(z);double weight=lut[i]+(z-i)*(lut[i+1]-lut[i]);
+  sum+=weight*w.v[k];norm+=weight;}
+ double edge=min(1.,min(x-lo,hi-x)/max(1.,min((hi-lo)*.12,w.hz*.004*max(1.,step))));
+ return norm>.01?sum/norm*edge*edge*(3-2*edge):0;
+}
+struct Unit{double origin=0,sideLP=0,anchor[8]{},delta[8]{};bool init[8]{};double ph=0,lp=0,sm=0,clock=0,grain=0;U seed=0;};
 struct PostChannel {
  vector<Frame> ring; Frame low{},mid{};
  Frame process(Frame f,const Params&v,int n,double sr,double delay,double trem,double lo,double hi){
@@ -168,7 +184,21 @@ struct Voice{
  for(int j=0;j<8;j++){post[j]=PostChannel{};if(v[DLYMIX]>0)post[j].ring.resize(int(.35*sr)+4);
  U z=U(v[SEED])+j*374983u;noise(z);hitPitch[j]=j>=4&&!v[at(j,LOCK)]?noise(z)*v[IMPACTDETUNE]:0;}
  n=0;last=distance(route(v,0));ratio=1;
- for(int j=0;j<8;j++){u[j]={};u[j].seed=U(v[SEED])+j*3571;}}
+ for(int j=0;j<8;j++){u[j]={};u[j].seed=U(v[SEED])+j*3571;}
+ // Align the energy of a single uninterrupted take to the pass marker.
+ for(int j=0;j<8;j++)if(a[j]&&!v[at(j,MUTE)]&&v[at(j,TYPE)]==6){
+ auto l=v.data()+at(j,0);auto g=v.data()+grain(j,0);auto&w=*a[j];
+ double span=max(1.,(g[SCANEND]-min(g[SCANSTART],g[SCANEND]-1.))*.01*w.v.size());
+ double pivot=span>=w.v.size()-1?w.focus:.5;
+ double begin=clamp((l[POS]+(j>=4?v[IMPACTSHIFT]:0))*.01,0.,.99),dur=min(1-begin,l[RES]*.01);
+ double elapsed=0,prev=last,r=1;
+ for(int k=0;k<total*v[PASSAT]*.01;k++){
+ double t=double(k)/total,d=distance(route(v,t));
+ r+=min(1.,1400/sr)*(clamp(1-(d-prev)*sr/343*v[DOP]*.01,.33,2.6)-r);prev=d;
+ double q=(t-begin)/dur;if(q<0||q>=1)continue;
+ elapsed+=exp2((l[KEY]+hitPitch[j]+l[SWEEP]*(l[FLIP]?.5-q:q-.5))/12)*(j>=4&&v[DIRECTBUS]?1.:r)*w.hz/sr;}
+ u[j].origin=(l[FLIP]?1-pivot:pivot)*span-elapsed;
+ }}
  Frame next(Frame*stems=nullptr){
  Frame o;if(n>=total)return o;Frame raw[8]{};double t=double(n)/total;
  auto b=route(v,t);double d=distance(b),speed=(d-last)*sr;last=d;
@@ -194,27 +224,36 @@ struct Voice{
  auto&w=*a[j];int size=int(w.v.size());
  auto g=v.data()+grain(j,0);
  double left=min(g[SCANSTART],g[SCANEND]-1.)*.01*size,span=max(1.,g[SCANEND]*.01*size-left);
- auto get=[&](double pos){pos+=l[OFFSET]*.01*span;pos-=floor(pos/span)*span;pos+=left;if(l[FLIP])pos=size-1-pos;if(pos<0)pos+=size;int i=min(size-1,int(pos));double f=pos-i;return w.v[i]*(1-f)+w.v[i+1==size?0:i+1]*f;};
- if(ty==4){
- double loop=fmod(z.clock+l[OFFSET]*.01*span,span),fade=min(span*.04,w.hz*.001);
- if(j<4||z.clock<span) sig=get(z.clock)*sat(min(loop,span-loop)/max(1.,fade));
+ int lo=clamp(int(left),0,size-1),hi=clamp(int(left+span+.5),lo+1,size);
+ span=hi-lo;double step=pitch*w.hz/sr;
+ auto get=[&](double pos,double speed){
+ return sampleAt(w,l[FLIP]?hi-1-pos:lo+pos,speed,lo,hi);};
+ double off=l[OFFSET]*.01*span;
+ if(ty==6)sig=get(z.origin+z.clock+off*(1-(l[FLIP]?1-w.focus:w.focus)),step);
+ else if(ty==4){
+ if(j<4||z.clock+off<span)sig=get(fmod(z.clock+off,span),step);
  }else{
  int density=int(g[DENSITY]);double len=l[GR]*.001*w.hz;
- double pivot=j==1&&span>=size-1?w.focus:.5;
- double scan=(q<.5?2*q*pivot:pivot+2*(q-.5)*(1-pivot))*span;
- double rate=2*(q<.5?pivot:1-pivot)*span/(duration*total)*sr/w.hz;
+ double pivot=j==1&&span>=size-1?(l[FLIP]?1-w.focus:w.focus):.5;
  for(int k=0;k<density;k++){
  double pos=z.grain+double(k)/density,h=pos-floor(pos),blend=(1-cos(tau*h))/density;
  U seed=U(v[SEED])+U(j)*74173u+U(floor(pos))*982981u+U(k)*60103u;
  noise(seed);double jitter=noise(seed)*g[JITTER]*.001*w.hz,detune=exp2(noise(seed)*g[PVAR]/12.);
- double y=get(scan+(h-.5)*len*(pitch*detune-rate)+jitter)*blend;
+ // Freeze each grain's centre. Integrate pitch instead of moving a grain mid-window.
+ if(!z.init[k]||h<z.delta[k]){
+ double mid=sat(q+(.5-h)*len*sr/(w.hz*duration*total));
+ double scan=(mid<.5?2*mid*pivot:pivot+2*(mid-.5)*(1-pivot))*span;
+ z.anchor[k]=(off==0?scan:fmod(scan+off,span))+(h-.5)*len*pitch*detune+jitter;
+ z.init[k]=true;}
+ z.delta[k]=h;
+ double y=get(z.anchor[k],step*detune)*blend;z.anchor[k]+=step*detune;
  sig+=y;side+=y*noise(seed)*g[SPREAD]*.01;
  }
  z.grain+=1000/(sr*l[GR]);}
  z.clock+=pitch*w.hz/sr;
  }
  double cut=min(sr*.44,l[CUT]*((ty==0||ty==3)?pitch:1)/(1+.002*v[AIR]*(direct?0:d-v[CLOSEST])));
- z.lp+=(1-exp(-tau*cut/sr))*(sig-z.lp);
+ double alpha=1-exp(-tau*cut/sr);z.lp+=alpha*(sig-z.lp);z.sideLP+=alpha*(side-z.sideLP);side=z.sideLP;
  double amp=env*pow(10.,l[VOL]/20)*weight(j,t);
  double m=z.lp*amp;double l0=direct?vel*pow(10.,v[LEVEL]/20):gl,r0=direct?l0:gr;
  raw[j]={(m-side*amp)*l0,(m+side*amp)*r0};

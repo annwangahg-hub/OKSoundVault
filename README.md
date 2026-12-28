@@ -2,7 +2,7 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
-## 当前源码 v1.0.26 · Windows x64
+## 当前源码 v1.0.27 · Windows x64
 
 音效库、Whoosh 和 REAPER 联动共用这个仓库。直接从仓库根目录构建，步骤见 [BUILD.txt](BUILD.txt)。根目录里的历史压缩包和补丁供旧版本查阅。GitHub Releases 的安装包版本可能早于主分支。
 
@@ -10,6 +10,10 @@ Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://g
 - [Whoosh](Whoosh-zh.txt) 使用选中的本地 WAV 或框选片段。点击播放栏的 Whoosh 展开，再次点击收起。[控制逻辑](app/audiolib-desktop/src/whoosh.rs) 调用内置的 [C++ 引擎](app/audiolib-desktop/whoosh/)，无需安装独立插件。
 - [REAPER 工具](tools/reaper/) 包含导入、替换和分层脚本。[Dock](tools/reaper/dock/README.txt) 为可选的 Windows 停靠扩展，复用当前客户端窗口。
 - 音频处理与索引分别位于 [audiolib-audio](crates/audiolib-audio/) 和 [audiolib-db](crates/audiolib-db/)。开发时请保留用户目录中的素材库、缓存和本机配置，不要提交到 Git。
+
+### v1.0.27
+
+跟随 WAV 默认使用纯净直读，加入抗混叠重采样、取样边缘淡化和连续颗粒读头。试听混音波形与运动路线分开显示，支持 Body 纯净单层试听。新存的 Clean 模式预设请用 1.0.27 或更高版本打开。
 
 ### v1.0.26
 

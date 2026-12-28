@@ -14,7 +14,35 @@ double render(Studio*s,Params v,bool mono=false){
  }
  return sum;
 }
+void testClean(){
+ Studio s;Audio a=make_shared<Sample>();a->hz=48000;a->focus=.18;
+ for(int i=0;i<48000;i++)a->v.push_back(.5*sin(tau*16900*i/48000)*exp(-i/24700.));
+ okw_follow(&s,&a,L"tone.wav",1);
+ assert(s.par[at(1,TYPE)]==6);
+ auto v=s.snap();v[DOP]=0;v[at(1,KEY)]=12;v[at(1,SWEEP)]=0;
+ // 16.9 kHz raised one octave must not fold back into the passband.
+ v[at(1,TYPE)]=4;Voice z;z.start(v,s.samples(),48000,1);
+ double sum=0;
+ for(int i=0;i<18000;i++){auto f=z.next();if(i>=4000)sum+=f.l*f.l;}
+ assert(sum/14000<1e-7);
+ for(int i=0;i<48000;i++)a->v[i]=.5*sin(tau*431*i/48000)*exp(-i/24700.);
+ v[at(1,KEY)]=0;v[at(1,TYPE)]=5;z.start(v,s.samples(),48000,1);
+ double prev=0;
+ for(int i=0;i<=z.total/2;i++){auto f=z.next();if(i==z.total/2)assert(abs(f.l-prev)<.01);prev=f.l;}
+ // Reversing an excerpt must not read samples outside it.
+ for(int i=0;i<48000;i++)a->v[i]=i>=4800&&i<14400?0.f:.3f;
+ v[grain(1,SCANSTART)]=10;v[grain(1,SCANEND)]=30;v[at(1,FLIP)]=1;
+ for(int type:{4,5,6}){v[at(1,TYPE)]=type;assert(render(&s,v)==0);}
+ float peaks[140]{};peaks[63]=.63f;
+ okw_wave(&s,peaks,.85f);assert(s.bins[63]==.63f&&s.seconds>0);
+ s.draw(nullptr,416,70,true);assert(s.trajectory);
+ s.draw(nullptr,340,70,true);assert(!s.trajectory);
+ s.draw(nullptr,720,582,true);assert(s.request==7&&s.par[SOLO]==2&&s.par[FXOFF]);
+ s.setAudio(1,a,L"new.wav");assert(s.seconds==0);
+ puts("anti-alias, grain continuity, reversed selection, preview PASS");
+}
 int main(){
+ testClean();
  auto s=okw_new();assert(s);
  const Item*items=nullptr;int n=0;
  auto event=[&](int op,int x=0,int y=0){return okw_draw(s,nullptr,op,x,y,&items,&n);};

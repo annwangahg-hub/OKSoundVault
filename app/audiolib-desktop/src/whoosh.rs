@@ -10,6 +10,7 @@ unsafe extern "C"{
  fn okw_repeat(s:usize)->bool;
  fn okw_linked(s:usize,j:i32)->bool;
  fn okw_locked(s:usize,j:i32)->bool;
+ fn okw_wave(s:usize,bins:*const f32,secs:f32);
  fn okw_peak(s:usize,pk:f32,t:f32);
  fn okw_reset(s:usize);
  fn okw_read(p:*const u16)->usize;
@@ -29,7 +30,7 @@ impl Snapshot{fn render(mut self,p:&Path)->i32{unsafe{okw_render(std::mem::take(
 enum Done{
  Loaded(Audio,i32,PathBuf,i64),
  Printed(PathBuf,i32),
- Heard(tempfile::TempDir,f32,Option<f32>,f32,u64,f32),
+ Heard(tempfile::TempDir,f32,Option<f32>,f32,u64,f32,[f32;140]),
 }
 struct Session{
  s:usize,pending:Option<Receiver<Result<Done,String>>>,cache:Option<tempfile::TempDir>,playing:Option<(Instant,f32,f32,u64)>,
@@ -78,10 +79,12 @@ fn generate(job:Snapshot,preview:bool,volume:f32,ticket:u64)->Result<Done,String
  pcm.extend_from_slice(b"RIFF");pcm.extend((36+size).to_le_bytes());pcm.extend_from_slice(b"WAVEfmt ");
  for z in [16u32,131073,48000,192000,1048580,0x61746164,size]{pcm.extend(z.to_le_bytes());}
  let mut pk=0.0f32;
- for part in data[44..].chunks_exact(4){let x=f32::from_le_bytes(part.try_into().unwrap())*volume;
+ let mut bins=[0f32;140];
+ for (i,part) in data[44..].chunks_exact(4).enumerate(){let raw=f32::from_le_bytes(part.try_into().unwrap());
+ let k=i*140/((data.len()-44)/4);bins[k]=bins[k].max(raw.abs());let x=raw*volume;
  pk=pk.max(x.abs());pcm.extend(((x.clamp(-1.,1.)*32767.).round()as i16).to_le_bytes());}
  std::fs::write(tmp.path().join("monitor.wav"),pcm).map_err(|e|e.to_string())?;
- Ok(Done::Heard(tmp,pk,rms,size as f32/192000.,ticket,volume))
+ Ok(Done::Heard(tmp,pk,rms,size as f32/192000.,ticket,volume,bins))
 }
 fn info(ui:&AppWindow,t:impl Into<slint::SharedString>){ui.set_who_status(t.into());}
 impl Session{
@@ -113,11 +116,12 @@ impl Session{
  unsafe{okw_put(self.s,a.0,j,wide(&path).as_ptr())};self.ids[j as usize]=id;
  info(ui,format!("已加入 {} · 点「试听」 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
  Ok(Done::Printed(dir,n))=>{self.export=Some(dir);info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
- Ok(Done::Heard(tmp,pk,lufs,secs,job,volume))=>{
+ Ok(Done::Heard(tmp,pk,lufs,secs,job,volume,bins))=>{
  if MIX_JOB.load(Ordering::SeqCst)!=job||(ui.get_volume()-volume).abs()>0.001{info(ui,"素材或音量已改变，请重新试听");}
  else if lufs.is_some_and(|l|l> -9.)&&!self.approved{
  self.approved=true;info(ui,format!("预计 {:.1} LUFS-I，超过 −9。请调低试听推子，或再次点击「试听」 确认。",lufs.unwrap()));}
  else if play_mix(Some(&tmp.path().join("monitor.wav"))){
+ unsafe{okw_wave(self.s,bins.as_ptr(),secs)}
  self.monitor=volume;self.approved=false;self.cache=Some(tmp);self.playing=Some((Instant::now(),secs,pk,job));
  info(ui,format!("当前合成 · {:.1} dB 监听 · {} · 调参后重新试听",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
  else{info(ui,"播放失败，请检查 Windows 默认设备");}}
@@ -155,6 +159,7 @@ impl Session{
  let req=self.draw(ui,op,x,y);
  if op==0 {ui.set_who_running(self.pending.is_some());}
  cmd=match req{1=>7,2=>8,3=>14,4=>15,5=>{self.stop();for j in [0,2,3]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=self.ids[1];}}self.approved=false;info(ui,"已为可用层分配 Body 素材 · 保留独立 WAV 与锁定层");7},
+ 7=>{self.stop();self.approved=false;7},8=>{info(ui,"请先解锁 Body 层");return},
  6=>{info(ui,"请先选中一条 WAV 加载到 Body 层");return},_=>{if op==1||op==2{self.approved=false;}return}};
  }
  if cmd==14||cmd==7&&self.playing.is_some(){self.stop();self.draw(ui,0,0,0);info(ui,"已停止试听");return}
