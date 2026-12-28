@@ -3177,3 +3177,56 @@ fn thirty_task_tabs_and_saved_searches_render_at_all_supported_layout_extremes()
         }
     }
 }
+
+#[test]
+fn layer_reuses_the_search_field_and_coalesces_submissions() {
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for modern in [false, true] {
+        let ui = window();
+        ui.global::<crate::Theme>().set_modern_style(modern);
+        ui.on_description_display(|q| q.strip_prefix("~ ").unwrap_or(q.as_str()).into());
+        ui.on_description_active(|q| q.starts_with("~ "));
+        let requests = Rc::new(std::cell::Cell::new(0));
+        let count = requests.clone();
+        ui.on_layer_action(move |kind, _| {
+            if kind == 1 {
+                count.set(count.get() + 1);
+            }
+        });
+        let weak = ui.as_weak();
+        ui.on_search_requested(move |immediate| {
+            let ui = weak.upgrade().unwrap();
+            if immediate && ui.get_layer_open() {
+                ui.invoke_request_layer();
+            }
+        });
+        ui.set_query("~ 重甲脚步".into());
+        settle();
+        ui.invoke_toggle_layer();
+        assert_eq!(requests.get(), 1);
+        assert_eq!(ui.get_studio_scroll_offset(), 0.);
+        ui.set_search_entry_text("青铜".into());
+        ui.invoke_edit_search_entry();
+        assert_eq!(requests.get(), 1);
+        ui.invoke_submit_search_entry();
+        assert_eq!(ui.get_query(), "~ 青铜");
+        assert_eq!(requests.get(), 2);
+        ui.set_layer_busy(true);
+        settle();
+        ui.invoke_submit_search_entry();
+        ui.invoke_submit_search_entry();
+        assert_eq!(requests.get(), 2);
+        ui.set_layer_busy(false);
+        settle();
+        assert_eq!(requests.get(), 3);
+        ui.invoke_toggle_layer();
+        ui.invoke_submit_search_entry();
+        assert_eq!(requests.get(), 3);
+        ui.hide().unwrap();
+    }
+}

@@ -1756,12 +1756,93 @@ component FxKey inherits Rectangle {
 }
 
 export struct DesignRow {
-    role: string, file: string, note: string, muted: bool, params: [string],
+    role: string, short: string, matched: bool, file: string, note: string, muted: bool, params: [string],
+}
+component LayerSuggestions inherits Rectangle {
+    in property <[DesignRow]> rows;
+    in property <bool> ready;
+    in property <bool> enabled;
+    in property <bool> busy;
+    in property <bool> empty;
+    in property <bool> chinese;
+    in property <string> status;
+    callback solo(int);
+    callback edit();
+    callback stop();
+    horizontal-stretch: 1; min-width: 108px * Theme.ui-scale;
+    height: 40px * Theme.ui-scale;
+    HorizontalLayout {
+        spacing: 4px * Theme.ui-scale;
+        if !root.ready: Text {
+            horizontal-stretch: 1; min-width: 0px; overflow: elide;
+            color: Theme.dim; vertical-alignment: center; font-size: Theme.font(12);
+            text: root.chinese ? (root.busy ? "检索中…" : root.empty ? "输入声音描述，回车生成" : "回车生成分层") : (root.busy ? "Searching…" : "Enter to layer");
+            Tooltip { text: @markdown("\{root.status}"); }
+        }
+        if root.ready: ScrollView {
+            min-width: 0px; horizontal-stretch: 1;
+            viewport-width: lane.preferred-width; viewport-height: self.visible-height;
+            vertical-scrollbar-policy: always-off;
+            lane := HorizontalLayout {
+                height: 26px * Theme.ui-scale; width: self.preferred-width;
+                y: max(0px, (parent.height - self.height)/2); spacing: 4px * Theme.ui-scale;
+                for row[i] in root.rows: Rectangle {
+                    width: max(40px * Theme.ui-scale, chip.preferred-width + 10px * Theme.ui-scale);
+                    border-radius: 5px * Theme.ui-scale;
+                    background: hit.has-hover && row.matched ? Theme.hover : Theme.trough;
+                    chip := Text {
+                        text: row.short;
+                        color: !row.matched || row.muted ? Theme.dim : Theme.accent;
+                        vertical-alignment: center; horizontal-alignment: center; font-size: Theme.font(12);
+                    }
+                    hit := TouchArea {
+                        enabled: root.enabled && row.matched && !root.busy;
+                        accessible-role: button; accessible-label: "独听 " + row.short + " " + row.file;
+                        clicked => { root.solo(i); }
+                    }
+                    Tooltip { text: @markdown("\{row.file}"); }
+                }
+            }
+        }
+        if root.ready: ChipButton {
+            glyph: "■"; label: "停止"; glyph-color: Theme.dim; enabled: root.enabled;
+            clicked => { root.stop(); }
+        }
+        Action {
+            text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+            y: (parent.height - self.height)/2; enabled: root.enabled;
+            label: root.chinese ? "编辑" : "Edit"; clicked => { root.edit(); }
+        }
+    }
 }
 export component AppWindow inherits Window {
     in-out property <bool> layer-open;
-    in-out property <string> layer-prompt;
-    in property <string> layer-status: "输入画面或动作描述，生成分层。也可点「用选区」放入当前素材。";
+    in property <string> layer-result-query;
+    private property <bool> layer-lane: root.layer-open && !root.ai-visible && !root.timbre-visible;
+    private property <bool> layer-current: root.layer-result-query != "" && root.layer-result-query == root.description-display(root.query);
+    private property <string> layer-pending;
+    pure callback layer-example(int) -> string;
+    public function request-layer() {
+        if !root.layer-lane || root.description-display(root.query) == "" { return; }
+        if root.layer-busy { root.layer-pending = root.query; }
+        else { root.layer-action(1,0); }
+    }
+    changed layer-busy => {
+        if !root.layer-busy && root.layer-pending != "" {
+            let submitted = root.layer-pending;
+            root.layer-pending = "";
+            if submitted == root.query { root.request-layer(); }
+        }
+    }
+    function layer-example-search(index: int) {
+        if root.ai-visible { root.ai-action(1,0); }
+        root.manual-keywords = false;
+        root.search-entry-text = root.layer-example(index);
+        root.query = "~ " + root.search-entry-text;
+        root.search-requested(true);
+        studio-rail.viewport-y = 0px;
+    }
+    in property <string> layer-status: "在主搜索框输入声音，回车生成分层";
     in property <[DesignRow]> layer-rows;
     in property <int> layer-plan;
     in property <bool> layer-busy;
@@ -1769,9 +1850,10 @@ export component AppWindow inherits Window {
     public function toggle-layer(){
         root.layer-open = !root.layer-open;
         if root.layer-open { root.who-visible=false; root.fx-visible=false;root.layer-action(0,0); }
-        studio-rail.viewport-y = root.layer-open ? -root.studio-overflow : 0px;
+        studio-rail.viewport-y = 0px;
+        if root.layer-open && !root.layer-current { root.request-layer(); }
     }
-    changed layer-open => {if !root.layer-open {root.layer-action(99,0);}}
+    changed layer-open => {if !root.layer-open {root.layer-pending="";root.layer-action(99,0);}}
 
     callback foley(int);
     pure callback english-terms(string) -> string;
@@ -2105,6 +2187,13 @@ export component AppWindow inherits Window {
     in property <bool> path-search-available: false;
     in property <bool> path-index-ready: false;
     callback search-scope-changed();
+    in property <[string]> recent-queries;
+    in property <bool> recent-save-error;
+    callback recent-remove(int);
+    callback recent-record(string, bool);
+    private property <length> recent-x;
+    private property <length> recent-y;
+    private property <bool> confirm-clear-recent;
     in property <bool> search-history-can-back: false;
     in property <bool> search-history-can-forward: false;
     callback search-history-requested(int);
@@ -4492,8 +4581,17 @@ export component AppWindow inherits Window {
                 navigate(direction) => { root.search-history-requested(direction); }
             }
             classic-search-group := Rectangle { width: root.search-group-width; background: Theme.classic-v2 ? Theme.trough : Theme.panel; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: search-input.has-focus || root.ai-visible ? 2px : 1px; border-color: search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
-                HorizontalLayout { padding: 5px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
-                    Image { width: 20px * Theme.ui-scale; source: @image-url("../assets/search.svg"); colorize: Theme.accent; image-fit: contain; }
+                HorizontalLayout { padding: 5px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
+                    Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                        label: root.chinese ? "历史 ▾" : "Recent";
+                        enabled: root.search-history-ready && !root.ai-visible;
+                        clicked => {
+                            root.recent-x = classic-search-group.absolute-position.x;
+                            root.recent-y = classic-search-group.absolute-position.y + classic-search-group.height + 3px;
+                            root.confirm-clear-recent = false;
+                            recent-popup.show();
+                        }
+                    }
                     if !root.ai-visible: Rectangle {
                         width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
                         border-radius: 5px; background: desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
@@ -4503,7 +4601,7 @@ export component AppWindow inherits Window {
                     }
                     search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
                         input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
-                        placeholder-text: root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和源文件 Metadata…" : "Search sounds, tags and source Metadata…");
+                        placeholder-text: root.layer-lane ? (root.chinese ? "描述声音，回车生成分层" : "Describe a sound and press Enter") : root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和源文件 Metadata…" : "Search sounds, tags and source Metadata…");
                         edited => { root.edit-search-entry(); } accepted => { root.submit-search-entry(); }
                     }
                     AiSearchAction {
@@ -4519,24 +4617,38 @@ export component AppWindow inherits Window {
                 active: root.timbre-visible;
                 clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
             }
-            if root.ai-quick-rows.length > 0: FxKey {
+            if !root.ai-visible && !root.timbre-visible: Action {
+                text-module: 1; width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2; label: "OKLayer"; active: root.layer-open;
+                enabled: !root.background-blocked;
+                clicked => { root.toggle-layer(); }
+            }
+            if root.layer-lane: LayerSuggestions {
+                rows: root.layer-rows; ready: root.layer-current; busy: root.layer-busy;
+                empty: root.description-display(root.query) == ""; status: root.layer-status;
+                enabled: !root.background-blocked; chinese: root.chinese;
+                solo(i) => { root.layer-action(10,i); }
+                edit => { studio-rail.viewport-y = -root.studio-overflow; }
+                stop => { root.layer-action(5,0); }
+            }
+            if !root.layer-lane && root.ai-quick-rows.length > 0: FxKey {
                 width: 54px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
                 lit: root.ai-multi; caption: root.chinese ? (root.ai-multi ? "退出" : "多选") : (root.ai-multi ? "Exit" : "Multi");
                 clicked=>{root.ai-action(27,0);}
             }
-            if root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
+            if !root.layer-lane && root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
                 width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
                 lit: root.ai-pick-count > 0; caption: (root.chinese ? "搜索 " : "Find ") + root.ai-pick-count;
                 clicked=>{if root.ai-pick-count>0 {root.ai-action(6,0);}}
             }
-            if root.ai-quick-rows.length > 0: AiQuickSearch {
+            if !root.layer-lane && root.ai-quick-rows.length > 0: AiQuickSearch {
                 multi:root.ai-multi; picks:root.ai-picks;
                 rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
                 enabled: !root.background-blocked && !root.ai-busy && !root.task-restoring;
                 search(index) => { root.ai-action(root.ai-multi ? 28 : 16,index); }
                 new-task(index) => { root.ai-action(24,index); }
             }
-            if root.ai-quick-rows.length == 0: Rectangle {
+            if !root.layer-lane && root.ai-quick-rows.length == 0: Rectangle {
                     horizontal-stretch: 1; min-width: 0px; clip:true;
                     if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
                         x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
@@ -5536,8 +5648,17 @@ export component AppWindow inherits Window {
                     background: Theme.panel; border-radius: 6px * Theme.ui-scale;
                     border-width: studio-search-input.has-focus || root.ai-visible ? 2px : 1px;
                     border-color: studio-search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
-                    HorizontalLayout { padding: 2px * Theme.ui-scale; padding-left: 10px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
-                        Image { width: 17px * Theme.ui-scale; source: @image-url("../assets/search.svg"); colorize: Theme.accent; image-fit: contain; accessible-role: none; }
+                    HorizontalLayout { padding: 2px * Theme.ui-scale; padding-left: 10px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
+                        Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                        label: root.chinese ? "历史 ▾" : "Recent";
+                        enabled: root.search-history-ready && !root.ai-visible;
+                        clicked => {
+                            root.recent-x = studio-search-group.absolute-position.x;
+                            root.recent-y = studio-search-group.absolute-position.y + studio-search-group.height + 3px;
+                            root.confirm-clear-recent = false;
+                            recent-popup.show();
+                        }
+                    }
                         if !root.ai-visible: Rectangle {
                         width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
                         border-radius: 5px; background: studio-desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
@@ -5547,7 +5668,7 @@ export component AppWindow inherits Window {
                     }
                     studio-search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
                             input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
-                            placeholder-text: root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和 Metadata…" : "Search sounds, tags and Metadata…");
+                            placeholder-text: root.layer-lane ? (root.chinese ? "描述声音，回车生成分层" : "Describe a sound and press Enter") : root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和 Metadata…" : "Search sounds, tags and Metadata…");
                             edited => { root.edit-search-entry(); }
                             accepted => { root.submit-search-entry(); }
                         }
@@ -5564,24 +5685,38 @@ export component AppWindow inherits Window {
                     active: root.timbre-visible;
                     clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
                 }
-                if root.ai-quick-rows.length > 0: FxKey {
+                if !root.ai-visible && !root.timbre-visible: Action {
+                text-module: 1; width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2; label: "OKLayer"; active: root.layer-open;
+                enabled: !root.background-blocked;
+                clicked => { root.toggle-layer(); }
+            }
+            if root.layer-lane: LayerSuggestions {
+                rows: root.layer-rows; ready: root.layer-current; busy: root.layer-busy;
+                empty: root.description-display(root.query) == ""; status: root.layer-status;
+                enabled: !root.background-blocked; chinese: root.chinese;
+                solo(i) => { root.layer-action(10,i); }
+                edit => { studio-rail.viewport-y = -root.studio-overflow; }
+                stop => { root.layer-action(5,0); }
+            }
+            if !root.layer-lane && root.ai-quick-rows.length > 0: FxKey {
                 width: 54px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
                 lit: root.ai-multi; caption: root.chinese ? (root.ai-multi ? "退出" : "多选") : (root.ai-multi ? "Exit" : "Multi");
                 clicked=>{root.ai-action(27,0);}
             }
-            if root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
+            if !root.layer-lane && root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
                 width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
                 lit: root.ai-pick-count > 0; caption: (root.chinese ? "搜索 " : "Find ") + root.ai-pick-count;
                 clicked=>{if root.ai-pick-count>0 {root.ai-action(6,0);}}
             }
-            if root.ai-quick-rows.length > 0: AiQuickSearch {
+            if !root.layer-lane && root.ai-quick-rows.length > 0: AiQuickSearch {
                 multi:root.ai-multi; picks:root.ai-picks;
                     rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
                     enabled: !root.background-blocked && !root.ai-busy && !root.task-restoring;
                     search(index) => { root.ai-action(root.ai-multi ? 28 : 16,index); }
                     new-task(index) => { root.ai-action(24,index); }
                 }
-                if root.ai-quick-rows.length == 0: Rectangle {
+                if !root.layer-lane && root.ai-quick-rows.length == 0: Rectangle {
                     horizontal-stretch: 1; min-width: 0px; clip:true;
                     if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
                         x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
@@ -6644,14 +6779,15 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 height:32px;spacing:6px;
                 Text {text:"OKLayer";width:104px;color:#83cfc4;font-size:21px;font-weight:700;vertical-alignment:center;}
-                LineEdit {text-module:1;horizontal-stretch:1;min-width:0px;input-label:"声音描述";text<=>root.layer-prompt;placeholder-text:"例如：邪气附着剑刃，墨水流动，羽毛消散，低频克制";accepted=>{root.layer-action(1,0);}}
-                FxKey {width:106px;caption:root.layer-busy?"处理中…":"生成三套";lit:true;clicked=>{root.layer-action(1,0);}}
-                FxKey {width:82px;caption:"↑ 素材库";clicked=>{studio-rail.viewport-y=0px;}}
+                Text {horizontal-stretch:1;min-width:0px;overflow:elide;vertical-alignment:center;color:Theme.dim;font-size:Theme.font(13);
+                    text:root.layer-result-query == "" ? "使用主搜索框生成分层" : (root.layer-current ? "" : "上次方案 · ") + root.layer-result-query;}
+                FxKey {width:106px;caption:root.layer-busy?"处理中…":"重新生成";lit:true;clicked=>{root.request-layer();}}
+                FxKey {width:82px;caption:"↑ 主搜索";clicked=>{studio-rail.viewport-y=0px;}}
                 FxKey {width:64px;caption:"收起 ×";clicked=>{root.toggle-layer();}}
             }
             HorizontalLayout {
                 height:30px;spacing:6px;
-                for t[k] in ["墨羽剑气","重甲脚步","法术爆发","界面奖励"]: FxKey {caption:t;clicked=>{root.layer-action(2,k);}}
+                for t[k] in ["墨羽剑气","重甲脚步","法术爆发","界面奖励"]: FxKey {caption:t;clicked=>{root.layer-example-search(k);}}
                 Rectangle {width:16px;}
                 for t[k] in ["A  原色","B  厚重","C  轻盈"]: FxKey {caption:t;lit:root.layer-plan == k;clicked=>{root.layer-action(3,k);}}
             }
@@ -6694,7 +6830,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             x: 0px; y: 6px; width: parent.width; height: 28px; spacing: 4px;
             FxKey {caption:"跟随选中";lit:root.who-follow;clicked=>{root.who-follow = !root.who-follow; if root.who-follow {root.who-action(16,0,0);} }}
-            FxKey {caption:"↑ 素材库";clicked=>{studio-rail.viewport-y=0px;}}
+            FxKey {caption:"↑ 主搜索";clicked=>{studio-rail.viewport-y=0px;}}
             FxKey {caption: "加入当前层";clicked=>{root.who-action(4,0,0);}}
             FxKey {caption:"随机换材";clicked=>{root.who-action(5,0,0);}}
             FxKey {caption:"找相似";clicked=>{root.who-action(6,0,0);}}
@@ -6961,6 +7097,63 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
             MenuItem { title: (root.chinese ? "修复文件引用…" : "Repair file reference…") + root.ro-suffix; enabled: !root.remote-mode; activated => { root.file-action(20); } }
             MenuItem { title: (root.chinese ? "从素材库移除…" : "Remove from library…") + root.removal-suffix; enabled: root.removal-allowed; activated => { root.file-action(21); } }
             MenuItem { title: root.chinese ? "复制文件名" : "Copy filename"; activated => { root.copy-text(root.context-file.name); } }
+        }
+    }
+    recent-popup := PopupWindow {
+        x: clamp(root.recent-x, 0px, root.width - self.width);
+        y: clamp(root.recent-y, 0px, root.height - self.height);
+        width: min(root.width, root.search-group-width);
+        height: min(root.height, (56 + min(9, max(1, root.recent-queries.length)) * 34) * 1px * Theme.ui-scale);
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel; border-width: 1px; border-color: Theme.strong-border; border-radius: 8px * Theme.ui-scale;
+            VerticalLayout {
+                padding: 6px * Theme.ui-scale;
+                HorizontalLayout {
+                    height: 38px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+                    Text { horizontal-stretch: 1; vertical-alignment: center; color: Theme.ink; font-size: Theme.font(14); font-weight: 600;
+                        text: root.recent-save-error ? (root.chinese ? "历史未能保存" : "History not saved") : (root.chinese ? "  最近搜索" : "  Recent searches"); }
+                    Action { text-module: 1; enabled: root.recent-queries.length > 0;
+                        label: root.confirm-clear-recent ? (root.chinese ? "确认清空" : "Confirm") : (root.chinese ? "清空" : "Clear");
+                        clicked => {
+                            if root.confirm-clear-recent { root.recent-remove(-1); root.confirm-clear-recent = false; }
+                            else { root.confirm-clear-recent = true; }
+                        }
+                    }
+                    ChipButton { glyph: "×"; label: root.chinese ? "关闭" : "Close"; glyph-color: Theme.dim; clicked => { recent-popup.close(); } }
+                }
+                recent-list := ScrollView {
+                    viewport-width: self.visible-width;
+                    viewport-height: max(1,root.recent-queries.length) * 34px * Theme.ui-scale;
+                    if root.recent-queries.length == 0: Text {
+                        width: recent-list.visible-width; height: 34px * Theme.ui-scale;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        color: Theme.dim; font-size: Theme.font(13); text: root.chinese ? "暂无搜索记录" : "No recent searches";
+                    }
+                    for query[i] in root.recent-queries: Rectangle {
+                        y: i * 34px * Theme.ui-scale; width: recent-list.visible-width; height: 34px * Theme.ui-scale;
+                        background: pick.has-hover ? Theme.hover : transparent; border-radius: 5px * Theme.ui-scale;
+                        Text { x: 8px; width: pick.width - 12px; height: parent.height;
+                            text: root.description-active(query) ? (root.chinese ? "≈ 描述   " : "≈ Smart   ") + root.description-display(query) : query;
+                            color: Theme.ink; font-size: Theme.font(14); overflow: elide; wrap: no-wrap; vertical-alignment: center; }
+                        pick := TouchArea {
+                            width: parent.width - 32px * Theme.ui-scale;
+                            accessible-role: button; accessible-label: query;
+                            clicked => {
+                                recent-popup.close();
+                                root.manual-keywords = !root.description-active(query);
+                                root.query = query;
+                                root.search-entry-text = root.description-display(query);
+                                root.search-requested(true);
+                            }
+                        }
+                        ChipButton { x: pick.width; width: 30px * Theme.ui-scale; height: parent.height;
+                            glyph: "×"; glyph-color: Theme.dim; label: root.chinese ? "移除此条" : "Remove search";
+                            clicked => { root.confirm-clear-recent = false; root.recent-remove(i); }
+                        }
+                    }
+                }
+            }
         }
     }
     rating-editor := PopupWindow {

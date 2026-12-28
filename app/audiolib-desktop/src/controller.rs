@@ -102,6 +102,8 @@ mod result_window;
 #[cfg(test)]
 #[path = "search_scope_tests.rs"]
 mod search_scope_tests;
+#[path = "recent_queries.rs"]
+mod recent_queries;
 #[path = "search_tasks.rs"]
 mod search_tasks;
 #[path = "search_v2_ux.rs"]
@@ -1850,6 +1852,7 @@ impl Controller {
         let c = self.clone();
         ui.on_history_clear_requested(move || c.propose_history_clear());
         let c = self.clone();
+        recent_queries::bind(ui, self.config.lock().unwrap().paths.settings.with_file_name("recent-searches.json"));
         ui.on_description_active(|q| q.starts_with("~ "));
         ui.on_description_display(|q| q.strip_prefix("~ ").unwrap_or(q.as_str()).into());
         ui.on_description_coverage(|q,meta| audiolib_db::describe::coverage(&q,&meta).into());
@@ -1888,7 +1891,12 @@ impl Controller {
                 else if !ui.get_manual_keywords() && !text.starts_with("~ ") && audiolib_db::describe::automatic(&text){
                     ui.set_query(format!("~ {text}").into());
                 }
+                ui.invoke_recent_record(ui.get_query(), immediate);
                 c.request_search(&ui, immediate, true);
+                // Only submitted text (including recent queries) triggers a layer lookup.
+                if immediate && ui.get_layer_open() {
+                    ui.invoke_request_layer();
+                }
             }
         });
         let c = self.clone();

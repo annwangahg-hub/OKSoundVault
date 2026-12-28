@@ -99,10 +99,50 @@ fn make(roles:&[(String,Vec<String>)],pools:Vec<Vec<Clip>>,light:bool)->Set{
  Strip{role:role.clone(),clip,pool,mute:false,p:[if hit{-5}else{-9-i as i32},[0,-3,3][plan],hp,[18000,12000,19500][plan],if hit{1}else{15},if tail{350}else{85},if tail{280}else if hit{0}else{15*i as i32}]}
  }).collect()}).collect()
 }
+/// Bound candidate work per synonym. Quoted MATCH parameters keep the prompt
+/// literal, including quotes, punctuation and FTS operators.
+fn indexed_candidates(conn:&rusqlite::Connection,roles:&[(String,Vec<String>)])->rusqlite::Result<Option<Vec<i64>>>{
+ if !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='audio_search')",[],|r|r.get::<_,bool>(0))?{return Ok(None)}
+ let mut files=conn.prepare("SELECT rowid FROM audio_search WHERE audio_search MATCH ?1 LIMIT 80")?;
+ let mut dirs=conn.prepare("SELECT f.rowid FROM audio_dir_search d CROSS JOIN audio_dir_runs r CROSS JOIN audio_files f
+ WHERE audio_dir_search MATCH ?1 AND r.dir_id=d.rowid AND f.rowid BETWEEN r.lo AND r.hi LIMIT 24").ok();
+ let mut ids=Vec::new();
+ let mut seen=HashSet::new();
+ for (_,terms) in roles{
+  for term in terms{
+   if !term.chars().any(char::is_alphanumeric)||!seen.insert(term){continue}
+   let quoted=format!("\"{}\"",term.replace('"',"\"\""));
+   let start=ids.len();
+   for id in files.query_map([&quoted],|r|r.get::<_,i64>(0))?{ids.push(id?)}
+   if ids.len()-start<24 && (term.len()>=3 || !term.is_ascii()){
+    let prefix=format!("{quoted}*");
+    for id in files.query_map([&prefix],|r|r.get::<_,i64>(0))?{ids.push(id?)}
+   }
+   if let Some(stmt)=dirs.as_mut(){
+    for id in stmt.query_map([&quoted],|r|r.get::<_,i64>(0))?{ids.push(id?)}
+   }
+  }
+ }
+ ids.sort_unstable();ids.dedup();
+ Ok(Some(ids))
+}
+
 fn search(db:&Path,q:&str)->Result<Set,String>{
+ let full=q.strip_prefix("全库：").or_else(||q.strip_prefix("全库:"));
+ let q=full.unwrap_or(q).trim();
+ if q.is_empty(){return Err("请填写声音描述".into())}
  let (roles,deny,light)=layout(q);
  let conn=rusqlite::Connection::open_with_flags(db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
- let mut cmd=conn.prepare("SELECT file_path,filename,duration,coalesce(user_tags,'')||' '||coalesce(source_tags_text,'')||' '||coalesce(bwf_description,'')||' '||coalesce(user_notes,'') FROM audio_files WHERE missing=0 AND duration>0").map_err(|e|e.to_string())?;
+ let ids=if full.is_some(){None}else{indexed_candidates(&conn,&roles).map_err(|e|e.to_string())?};
+ let mut sql=String::from("SELECT file_path,filename,duration,coalesce(user_tags,'')||' '||coalesce(source_tags_text,'')||' '||coalesce(bwf_description,'')||' '||coalesce(user_notes,'') FROM audio_files WHERE missing=0 AND duration>0");
+ if let Some(ids)=ids{
+  if ids.is_empty(){return Ok(make(&roles,vec![vec![];roles.len()],light))}
+  // IDs are SQLite integers only. No user content enters this SQL.
+  sql.push_str(" AND rowid IN (");
+  sql.push_str(&ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
+  sql.push_str(") ORDER BY rowid");
+ }
+ let mut cmd=conn.prepare(&sql).map_err(|e|e.to_string())?;
  let mut cur=cmd.query([]).map_err(|e|e.to_string())?;
  let mut best=vec![Vec::<(i32,Clip)>::new();roles.len()];
  while let Some(row)=cur.next().map_err(|e|e.to_string())?{
@@ -125,7 +165,9 @@ fn search(db:&Path,q:&str)->Result<Set,String>{
  list.push((score,Clip{path:PathBuf::from(&path),start:0.,end:dur.min(8.),why:why.into()}));
  list.sort_by_key(|p|-p.0);list.truncate(32);
  }}
- let pools=best.into_iter().map(|v|v.into_iter().map(|(_,c)|c).filter(|c|c.path.is_file()).collect()).collect();
+ drop(cur);drop(cmd);drop(conn);
+ let mut exists=std::collections::HashMap::new();
+ let pools=best.into_iter().map(|v|v.into_iter().map(|(_,c)|c).filter(|c|*exists.entry(c.path.clone()).or_insert_with(||c.path.is_file())).collect()).collect();
  Ok(make(&roles,pools,light))
 }
 
@@ -136,7 +178,7 @@ fn show(ui:&AppWindow,bank:&Set,n:usize){
  Some(c)=>(c.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),format!("{} · {:.2}s",c.why,c.end-c.start)),
  None=>("暂无匹配 · 可用选区补入".to_owned(),format!("{} 个候选",s.pool.len()))};
  let params=vec![format!("{} dB",p[0]),format!("音高 {:+}",p[1]),format!("低切 {}",p[2]),format!("高切 {}",p[3]),format!("起音 {}",p[4]),format!("收尾 {}",p[5]),format!("延迟 {}",p[6])];
- crate::DesignRow{role:format!("0{}  {}",j+1,s.role).into(),file:name.into(),note:note.into(),muted:s.mute,params:std::rc::Rc::new(slint::VecModel::from(params.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())).into()}
+ crate::DesignRow{short:s.role.as_str().into(),matched:s.clip.is_some(),role:format!("0{}  {}",j+1,s.role).into(),file:name.into(),note:note.into(),muted:s.mute,params:std::rc::Rc::new(slint::VecModel::from(params.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())).into()}
  }).collect::<Vec<_>>();
  ui.set_layer_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
  ui.set_layer_plan(n as i32);
@@ -181,21 +223,22 @@ fn send(dir:&Path)->Result<(),String>{
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
  let state=Arc::new(Mutex::new(State{bank:initial(),n:0,dir:None,temp:None,generation:c.library_generation.load(Ordering::Acquire)}));
+ ui.on_layer_example(|i| EXAMPLES.get(i as usize).copied().unwrap_or_default().into());
  ui.on_layer_action(move|op,id|{
  let Some(ui)=c.ui.upgrade()else{return};
  let mut s=state.lock().unwrap();
  let note=|msg:&str|ui.set_layer_status(msg.into());
  let generation=c.library_generation.load(Ordering::Acquire);
- if s.generation!=generation{s.generation=generation;s.bank=initial();s.n=0;show(&ui,&s.bank,0);note("素材库已切换，请重新生成");}
+ if s.generation!=generation{ui.set_layer_result_query("".into());s.generation=generation;s.bank=initial();s.n=0;show(&ui,&s.bank,0);note("素材库已切换，请重新生成");}
  if op==99||op==5{MIX_JOB.fetch_add(1,Ordering::SeqCst);play_mix(None);s.temp=None;note("已停止试听");return}
  if op==0{show(&ui,&s.bank,s.n);return}
  if op==8{if let Some(dir)=&s.dir{if std::process::Command::new("explorer.exe").arg(dir).spawn().is_err(){note(&dir.display().to_string())}}else{note("请先导出组合")}return}
  if ui.get_layer_busy(){note("正在处理，请稍候");return}
  if c.remote_read_only(){note("OKLayer 目前支持本地素材库");return}
  let id=id as usize;
- if op==1||op==2{
- if op==2{ui.set_layer_prompt(EXAMPLES[id].into())}
- let q=ui.get_layer_prompt().trim().to_lowercase();
+ if op==1{
+ let prompt=ui.invoke_description_display(ui.get_query());
+ let q=prompt.trim().to_lowercase();
  if q.is_empty(){note("请描述声音或点击一组示例");return}
  if q.len()>2048{note("请缩短描述");return}
  MIX_JOB.fetch_add(1,Ordering::SeqCst);play_mix(None);s.temp=None;
@@ -203,14 +246,17 @@ pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
  let weak=c.ui.clone();let state=state.clone();let ctl=c.clone();
  ui.set_layer_busy(true);note("正在检索当前素材库的文件名、标签和描述…");
  std::thread::spawn(move||{
+ let start=std::time::Instant::now();
  let result=search(&db,&q);
+ let seconds=start.elapsed().as_secs_f32();
  post(weak,move|ui|{
  ui.set_layer_busy(false);
- if generation!=ctl.library_generation.load(Ordering::Acquire)||ui.get_layer_prompt().trim().to_lowercase()!=q{ui.set_layer_status("描述或素材库已变化，请重新生成".into());return}
+ if generation!=ctl.library_generation.load(Ordering::Acquire)||!ui.get_layer_open()||ui.invoke_description_display(ui.get_query())!=prompt{ui.set_layer_status("描述或素材库已变化，请重新生成".into());return}
  match result{Ok(bank)=>{
  let hit=bank[0].iter().filter(|l|l.clip.is_some()).count();
+ ui.set_layer_result_query(prompt);
  let mut s=state.lock().unwrap();s.bank=bank;s.n=0;show(&ui,&s.bank,0);
- ui.set_layer_status(format!("匹配 {hit} / 6 层  ·  A / B / C 可分别调整  ·  候选不足时复用素材  ·  自动取前 8 秒，可用选区替换").into());}
+ ui.set_layer_status(format!("匹配 {hit} / 6 层 · {seconds:.2} 秒").into());}
  Err(e)=>ui.set_layer_status(format!("检索失败：{e}").into())}
  });});return}
  if op==3{s.n=id;show(&ui,&s.bank,id);note("已切换方案，点击「试听组合」播放当前设置");return}
