@@ -25,11 +25,17 @@ fn wav(path:&Path,values:&[f32],pcm:bool)->Result<(),String>{
     let mut write=write;write().map_err(|e|e.to_string())
 }
 pub fn render(layers:Vec<Layer>,dir:&Path,preview:Option<f32>)->Result<PathBuf,String>{
-    if layers.is_empty() || layers.len()>4{return Err("请先添加并启用素材".into())}
+    if layers.len()>4{return Err("最多四层".into())}
+    render_design(layers.into_iter().map(|l|(l,0,String::new())).collect(),dir,preview)
+}
+/// Offset is in milliseconds. Render aligned stereo WAVs with shared headroom.
+pub fn render_design(layers:Vec<(Layer,u32,String)>,dir:&Path,preview:Option<f32>)->Result<PathBuf,String>{
+    if layers.is_empty() || layers.len()>6{return Err("请先添加并启用素材".into())}
     std::fs::create_dir(dir).map_err(|e|e.to_string())?;
     let mut mix=vec![];
     let mut rpp=String::from("<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n  SAMPLERATE 48000 0 0\n");
-    for (i,l) in layers.into_iter().enumerate(){
+    let mut tracks=Vec::new();
+    for (i,(l,delay,role)) in layers.into_iter().enumerate(){
         let mut d=Decoder::open(&l.fx.path).map_err(|e|e.to_string())?;
         let m=&d.info.metadata;
         let (rate,ch)=(m.sample_rate,m.channels as usize);
@@ -48,12 +54,16 @@ pub fn render(layers:Vec<Layer>,dir:&Path,preview:Option<f32>)->Result<PathBuf,S
             for frame in block.chunks_exact(ch){stem.extend([frame[0]*gain,frame[1.min(ch-1)]*gain]);}
         }
         if stem.is_empty() || !stem.iter().all(|x|x.is_finite()){return Err("解码失败或音频无效".into())}
+        let offset=delay.min(3000) as usize*96;
+        if offset>0{stem.resize(stem.len()+offset,0.);stem.rotate_right(offset);}
         if mix.len()<stem.len(){mix.resize(stem.len(),0f32)}
         for (x,y) in mix.iter_mut().zip(&stem){*x+=y}
         if preview.is_none(){
             let name=format!("Layer-{}.wav",i+1);
-            wav(&dir.join(&name),&stem,false)?;
-            rpp+=&format!("  <TRACK\n    NAME \"Layer {}\"\n    <ITEM\n      POSITION 0\n      LENGTH {:.9}\n      <SOURCE WAVE\n        FILE \"{}\"\n      >\n    >\n  >\n",i+1,stem.len() as f64/96000.,name);
+            let title=if role.is_empty(){format!("Layer {}",i+1)}else{role.replace(['"','\r','\n']," ")};
+            let secs=stem.len() as f64/96000.;
+            tracks.push((name.clone(),stem));
+            rpp+=&format!("  <TRACK\n    NAME \"{}\"\n    <ITEM\n      POSITION 0\n      LENGTH {:.9}\n      <SOURCE WAVE\n        FILE \"{}\"\n      >\n    >\n  >\n",title,secs,name);
         }
     }
     let peak=mix.iter().fold(1f32,|a,v|a.max(v.abs()));
@@ -61,6 +71,10 @@ pub fn render(layers:Vec<Layer>,dir:&Path,preview:Option<f32>)->Result<PathBuf,S
     let path=dir.join("Mix.wav");
     wav(&path,&mix,preview.is_some())?;
     if preview.is_none(){
+        for (name,mut samples) in tracks{
+            for s in &mut samples{*s/=peak;}
+            wav(&dir.join(name),&samples,false)?;
+        }
         rpp+=">\n";
         std::fs::write(dir.join("Layers.rpp"),rpp).map_err(|e|e.to_string())?;
     }

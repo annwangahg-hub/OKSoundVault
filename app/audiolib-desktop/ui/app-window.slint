@@ -1755,7 +1755,24 @@ component FxKey inherits Rectangle {
     touch := TouchArea {clicked => {root.clicked();}}
 }
 
+export struct DesignRow {
+    role: string, file: string, note: string, muted: bool, params: [string],
+}
 export component AppWindow inherits Window {
+    in-out property <bool> layer-open;
+    in-out property <string> layer-prompt;
+    in property <string> layer-status: "输入画面或动作描述，生成分层。也可点「用选区」放入当前素材。";
+    in property <[DesignRow]> layer-rows;
+    in property <int> layer-plan;
+    in property <bool> layer-busy;
+    callback layer-action(int,int);
+    public function toggle-layer(){
+        root.layer-open = !root.layer-open;
+        if root.layer-open { root.who-visible=false; root.fx-visible=false;root.layer-action(0,0); }
+        studio-rail.viewport-y = root.layer-open ? -root.studio-overflow : 0px;
+    }
+    changed layer-open => {if !root.layer-open {root.layer-action(99,0);}}
+
     callback foley(int);
     pure callback english-terms(string) -> string;
     in property <bool> compact-studio: false;
@@ -2865,6 +2882,7 @@ export component AppWindow inherits Window {
     in property <string> update-message: "";
     callback update-check-requested();
     callback update-option(int, bool);
+    callback install-dock();
     callback previous-requested();
     in-out property <bool> up-start: true;
     in-out property <bool> up-notify: true;
@@ -3939,12 +3957,12 @@ export component AppWindow inherits Window {
     // Native scrolling stays in charge. Fetch two screens ahead of the moving
     // viewport, so the next results are ready before the loaded range ends.
     public function scroll-page(delta: length) -> bool {
-        if (!root.who-visible && (!root.compact-studio || !root.fx-visible)) || root.background-blocked || root.studio-overflow <= 0px || delta == 0px {return false;}
+        if (!root.layer-open && !root.who-visible && (!root.compact-studio || !root.fx-visible)) || root.background-blocked || root.studio-overflow <= 0px || delta == 0px {return false;}
         studio-rail.viewport-y = clamp(studio-rail.viewport-y + delta, -root.studio-overflow, 0px);
         return true;
     }
     public function toggle-whoosh() {
-        root.who-visible = !root.who-visible;
+        root.layer-open=false; root.who-visible = !root.who-visible;
         studio-rail.viewport-y = root.who-visible ? -root.studio-overflow : 0px;
     }
     out property <length> sound-left: Theme.modern-style ? studio-results-focus.absolute-position.x : results-focus.absolute-position.x;
@@ -4290,6 +4308,7 @@ export component AppWindow inherits Window {
             MenuItem { title: root.chinese ? "重置筛选" : "Reset filters"; enabled: !root.timbre-visible && root.menu-ready; activated => { root.reset-filters(); } }
         }
         Menu { title: root.chinese ? "试听" : "Audition"; enabled: root.menu-ready;
+            MenuItem {title:"OKLayer · 智能声音设计助手";enabled:!root.background-blocked;activated=>{root.toggle-layer();}}
             MenuItem { title: "Auto Foley · 视频打点 + 铺选中 WAV → REAPER"; enabled: root.foley-enabled && !root.foley-busy; activated => {root.foley(1);} }
             MenuItem { title: "Auto Foley · 视频只打点 → REAPER"; enabled: root.foley-enabled && !root.foley-busy; activated => {root.foley(0);} }
             MenuItem { title: "取消 Auto Foley"; enabled: root.foley-busy; activated => {root.foley(2);} }
@@ -4342,6 +4361,7 @@ export component AppWindow inherits Window {
             MenuItem { title: root.chinese ? "打开日志目录" : "Open log folder"; enabled: root.menu-ready; activated => { root.debug-action-requested(2); } }
             MenuItem { title: root.chinese ? "诊断模式（记录详细日志）" : "Diagnostic mode (verbose logs)"; enabled: root.menu-ready && !root.debug-busy; checkable: true; checked: root.debug-enabled; activated => { root.debug-mode-requested(!root.debug-enabled); } }
             MenuSeparator { }
+            MenuItem { title: root.chinese ? "安装到 REAPER / 更新 Dock…" : "Install or update REAPER Dock…"; enabled: root.menu-ready && root.update-supported; activated => { root.install-dock(); } }
             MenuItem { title: root.chinese ? "软件更新设置" : "Update settings"; enabled: root.menu-ready && root.update-supported; activated => {root.update-visible = true;} }
             MenuItem { title: root.chinese ? "关于 OKSoundVault" : "About OKSoundVault"; enabled: root.menu-ready; activated => { root.about-visible = true; } }
         }
@@ -4410,10 +4430,10 @@ export component AppWindow inherits Window {
     // Add space below the existing workspace without resizing the list or waveform.
     // Keep native list input out of the studio scroll view.
     studio-rail := Rectangle {
-        width: root.compact-studio || root.who-visible ? 18px : 0px;
+        width: root.compact-studio || root.who-visible || root.layer-open ? 18px : 0px;
         x: parent.width - self.width; y: 0px;
         height: max(0px, parent.height - root.application-footer-height);
-        property <length> viewport-height: max(self.height, root.workspace-span + (root.who-visible ? root.who-height + root.who-pad : root.compact-studio && root.fx-visible ? root.studio-body : 0px));
+        property <length> viewport-height: max(self.height, root.workspace-span + ((root.who-visible || root.layer-open) ? root.who-height + root.who-pad : root.compact-studio && root.fx-visible ? root.studio-body : 0px));
         property <length> viewport-y: 0px;
         property <length> travel: max(1px, self.height - thumb.height);
         property <length> extent: max(0px,self.viewport-height - self.height);
@@ -5459,7 +5479,7 @@ export component AppWindow inherits Window {
             variation-available: root.waveform-ready && !root.wav-exporting;
             generate-variations => { root.studio-tool(81); }
             who-open: root.who-visible;
-            open-whoosh => { root.toggle-whoosh(); }
+            open-whoosh => { root.toggle-whoosh(); } layer-open:root.layer-open;open-layer=>{root.toggle-layer();}
             pitch-text <=> root.pitch-text; rate-text <=> root.speed-text; mono <=> root.audition-mono; stereo-pair <=> root.audition-stereo-pair;
             monitor-source-channels: root.monitor-source-channels; monitor-output-channels: root.monitor-output-channels; repeat <=> root.audition-repeat;
             hp-on <=> root.hp-on; lp-on <=> root.lp-on; hp-value <=> root.hp-value; lp-value <=> root.lp-value;
@@ -6486,7 +6506,7 @@ export component AppWindow inherits Window {
             variation-available: root.waveform-ready && !root.wav-exporting;
             generate-variations => { root.studio-tool(81); }
             who-open: root.who-visible;
-            open-whoosh => { root.toggle-whoosh(); }
+            open-whoosh => { root.toggle-whoosh(); } layer-open:root.layer-open;open-layer=>{root.toggle-layer();}
             pitch-text <=> root.pitch-text; rate-text <=> root.speed-text; mono <=> root.audition-mono; stereo-pair <=> root.audition-stereo-pair;
             monitor-source-channels: root.monitor-source-channels; monitor-output-channels: root.monitor-output-channels; repeat <=> root.audition-repeat;
             hp-on <=> root.hp-on; lp-on <=> root.lp-on; hp-value <=> root.hp-value; lp-value <=> root.lp-value;
@@ -6615,6 +6635,58 @@ export component AppWindow inherits Window {
             }
         }
     } 
+    if root.layer-open: Rectangle {
+        x:(root.width - self.width)/2; y:root.workspace-span;
+        width:parent.width - 24px; height:root.who-height;
+        background:#191b1e; border-radius:7px;
+        VerticalLayout {
+            padding:12px;spacing:7px;
+            HorizontalLayout {
+                height:32px;spacing:6px;
+                Text {text:"OKLayer";width:104px;color:#83cfc4;font-size:21px;font-weight:700;vertical-alignment:center;}
+                LineEdit {text-module:1;horizontal-stretch:1;min-width:0px;input-label:"声音描述";text<=>root.layer-prompt;placeholder-text:"例如：邪气附着剑刃，墨水流动，羽毛消散，低频克制";accepted=>{root.layer-action(1,0);}}
+                FxKey {width:106px;caption:root.layer-busy?"处理中…":"生成三套";lit:true;clicked=>{root.layer-action(1,0);}}
+                FxKey {width:82px;caption:"↑ 素材库";clicked=>{studio-rail.viewport-y=0px;}}
+                FxKey {width:64px;caption:"收起 ×";clicked=>{root.toggle-layer();}}
+            }
+            HorizontalLayout {
+                height:30px;spacing:6px;
+                for t[k] in ["墨羽剑气","重甲脚步","法术爆发","界面奖励"]: FxKey {caption:t;clicked=>{root.layer-action(2,k);}}
+                Rectangle {width:16px;}
+                for t[k] in ["A  原色","B  厚重","C  轻盈"]: FxKey {caption:t;lit:root.layer-plan == k;clicked=>{root.layer-action(3,k);}}
+            }
+            Text {height:25px;text:root.layer-status;overflow:elide;vertical-alignment:center;color:#addcd6;font-size:13px;}
+            for row[i] in root.layer-rows: Rectangle {
+                background:mod(i,2) == 0?#23282e:#202328;border-radius:6px;
+                VerticalLayout {padding:6px;spacing:4px;
+                    HorizontalLayout {spacing:5px;
+                        Text {width:92px;text:row.role;color:row.muted?#888f99:#8ad9cc;font-size:14px;font-weight:700;vertical-alignment:center;}
+                        Text {text:row.file;horizontal-stretch:1;min-width:0px;overflow:elide;color:row.muted?#888f99:#edf1f8;vertical-alignment:center;font-size:14px;}
+                        Text {text:row.note;width:138px;overflow:elide;color:#aab6c5;vertical-alignment:center;font-size:12px;}
+                        for t[k] in ["独听","换材","用选区","静音"]: FxKey {width:62px;caption:t;lit:k==3 && row.muted;clicked=>{root.layer-action(10+k,i);}}
+                    }
+                    HorizontalLayout {spacing:6px;
+                        for par[j] in row.params: Rectangle {
+                            background:#191d22;border-radius:4px;horizontal-stretch:1;
+                            HorizontalLayout {spacing:1px;
+                                FxKey {width:23px;caption:"−";clicked=>{root.layer-action(20+j*2,i);}}
+                                Text {min-width:0px;horizontal-stretch:1;text:par;horizontal-alignment:center;vertical-alignment:center;overflow:elide;color:#bdcbd6;font-size:12px;}
+                                FxKey {width:23px;caption:"+";clicked=>{root.layer-action(21+j*2,i);}}
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {height:34px;spacing:6px;
+                FxKey {caption:"试听组合";lit:true;clicked=>{root.layer-action(4,0);}}
+                FxKey {caption:"停止";clicked=>{root.layer-action(5,0);}}
+                FxKey {caption:"导出混音 + 分轨";clicked=>{root.layer-action(6,0);}}
+                FxKey {caption:"发送到 REAPER";clicked=>{root.layer-action(7,0);}}
+                FxKey {caption:"打开导出目录";clicked=>{root.layer-action(8,0);}}
+            }
+            Text {height:19px;text:"本地关键词匹配   ·   只读取当前库   ·   音高单位为半音，起音、收尾和延迟单位为毫秒   ·   调整后重新试听";color:#a6b2bc;font-size:12px;vertical-alignment:center;overflow:elide;}
+        }
+    }
     if root.who-visible: Rectangle {
         x: (root.width - self.width) / 2; y: root.workspace-span;
         width: parent.width - 24px; height: root.who-height;
@@ -10126,16 +10198,16 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
     private property <length> workspace-span: max(0px, studio-rail.height - root.studio-growth);
     private property <length> who-height: 680px;
     private property <length> who-pad: max(0px,(studio-rail.height - root.who-height) / 2);
-    private property <length> studio-overflow: max(0px,(root.who-visible ? root.who-height + root.who-pad : root.studio-body) - root.studio-growth);
+    private property <length> studio-overflow: max(0px,((root.who-visible || root.layer-open) ? root.who-height + root.who-pad : root.studio-body) - root.studio-growth);
     private property <length> studio-body: 473px;
     private property <length> dock-reserve: root.compact-studio ? max(30px, Theme.font(15) + 12px) : 0px;
 
     changed fx-visible => {
-        if root.fx-visible { root.who-visible = false; }
+        if root.fx-visible { root.layer-open=false;root.who-visible = false; }
         if root.compact-studio {
             root.studio-growth = root.extend-studio(root.fx-visible, root.studio-body / 1px) * 1px;
             // Never move the search bar or waveform to reveal the studio.
-            if !root.fx-visible { studio-rail.viewport-y = root.who-visible ? -root.studio-overflow : 0px; }
+            if !root.fx-visible { studio-rail.viewport-y = root.who-visible || root.layer-open ? -root.studio-overflow : 0px; }
         }
     }
 }

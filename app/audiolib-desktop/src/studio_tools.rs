@@ -1,3 +1,4 @@
+#[path="oklayer.rs"] mod oklayer;
 #[cfg(windows)] #[path="whoosh.rs"] mod whoosh;
 use super::*;
 use audiolib_audio::studio::{self,Fx,FX};
@@ -372,7 +373,7 @@ fn room_below(hwnd: usize) -> i32 {
 impl Controller{
  pub(in crate::controller) fn bind_studio(self:&Arc<Self>,ui:&AppWindow){
  let c=self.clone();
- bind_rack(self.clone(),ui); #[cfg(windows)] whoosh::bind(self.clone(),ui);
+ bind_rack(self.clone(),ui); oklayer::bind(self.clone(),ui); #[cfg(windows)] whoosh::bind(self.clone(),ui);
  let route=self.clone();
  ui.on_track_change(move|mono,pair|{
     let Some(ui)=route.ui.upgrade()else{return};

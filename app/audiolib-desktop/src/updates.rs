@@ -131,6 +131,7 @@ impl DesktopUpdates {
         let check_state = state.clone();
         let check_stopped = stopped.clone();
         ui.on_update_check_requested(move || {
+            #[cfg(windows)] crate::reaper_dock::sync();
             if let Some(ui) = weak.upgrade() {
                 ui.set_update_visible(true);
                 check(

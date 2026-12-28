@@ -50,6 +50,7 @@ mod ui_scale_tests;
 #[cfg(test)]
 mod ui_tests;
 mod updates;
+#[cfg(windows)] mod reaper_dock;
 mod waveform_cursor;
 mod waveform_peaks;
 #[cfg(test)]
@@ -379,6 +380,10 @@ fn run() -> Result<()> {
         remote,
     );
 
+    #[cfg(windows)]
+    if !arguments.iter().any(|s|s.contains("smoke")||s.starts_with("--gui-search-")) {
+        reaper_dock::bind(&ui);
+    }
     let updates = updates::DesktopUpdates::install(&ui, controller.clone(), &arguments);
     let close_control = controller.clone();
     let close_ui = ui.as_weak();

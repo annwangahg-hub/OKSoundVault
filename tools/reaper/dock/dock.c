@@ -2,6 +2,8 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <stdbool.h>
+#include <tlhelp32.h>
+__declspec(dllexport) const char OKSVDockVersion[]="OKSV-Dock-00000200";
 typedef struct { int version; HWND main; int (*reg)(const char*,void*); void *(*get)(const char*); } Host;
 typedef struct { ACCEL acc; const char *description; } Action;
 static Action action={{0,0,0},"OKSoundVault: Toggle dock / restore standalone window"};
@@ -96,11 +98,68 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
  }
  return DefWindowProcW(h,m,w,l);
 }
+static int (*regfn)(const char*,void*);
+static ULONGLONG started,lastCheck;
+static HANDLE launching;
+static bool toggle(int cmd,int flag);
+static void tick(void);
+static void cancelLaunch(void){
+ if(started&&regfn)regfn("-timer",tick);
+ started=0;
+ if(launching){CloseHandle(launching);launching=NULL;}
+}
+static void tick(void){
+ ULONGLONG now=GetTickCount64();
+ if(!started||now-lastCheck<150)return;
+ lastCheck=now;client=NULL;EnumWindows(findClient,0);
+ if(valid()&&IsWindowEnabled(client)&&!IsHungAppWindow(client)){
+  cancelLaunch();toggle(action.acc.cmd,0);return;
+ }
+ if(now-started>30000||(launching&&WaitForSingleObject(launching,0)==WAIT_OBJECT_0)){
+  cancelLaunch();MessageBoxW(NULL,L"没有找到可停靠的主窗口。请检查启动提示、程序路径和两边权限，再运行动作。",L"OKSoundVault",MB_OK);
+ }
+}
+static bool alreadyRunning(void){
+ HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+ if(snap==INVALID_HANDLE_VALUE)return true;
+ PROCESSENTRY32W e={sizeof(e)};DWORD mine=0,current=0;bool found=false;
+ ProcessIdToSessionId(GetCurrentProcessId(),&mine);
+ if(Process32FirstW(snap,&e))do{
+ if(!lstrcmpiW(e.szExeFile,L"OKSoundVault.exe")&&ProcessIdToSessionId(e.th32ProcessID,&current)&&current==mine){found=true;break;}
+ }while(Process32NextW(snap,&e));
+ CloseHandle(snap);return found;
+}
+static bool launch(void){
+ static WCHAR path[4096],dir[4096];DWORD n=GetModuleFileNameW(instance,dir,4050);
+ if(!n||n>=4050)return false;
+ while(n&&dir[n-1]!=L'\\')--n;if(!n)return false;
+ lstrcpyW(dir+n,L"OKSoundVault.path");
+ HANDLE f=CreateFileW(dir,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+ if(f==INVALID_HANDLE_VALUE)return false;
+ DWORD len=GetFileSize(f,NULL),got=0;
+ BOOL ok=len>=36&&len<sizeof(path)&&!(len%2)&&ReadFile(f,path,len,&got,NULL)&&got==len;
+ CloseHandle(f);if(!ok)return false;
+ path[len/2]=0;n=lstrlenW(path);
+ if(n!=len/2||path[1]!=L':'||path[2]!=L'\\')return false;
+ while(n&&path[n-1]!=L'\\')--n;
+ if(!n||lstrcmpiW(path+n,L"OKSoundVault.exe"))return false;
+ lstrcpynW(dir,path,n+1);
+ STARTUPINFOW si={sizeof(si)};PROCESS_INFORMATION pi={0};
+ if(!CreateProcessW(path,NULL,NULL,NULL,FALSE,0,NULL,dir,&si,&pi))return false;
+ CloseHandle(pi.hThread);launching=pi.hProcess;return true;
+}
 static bool toggle(int cmd,int flag){
  if(cmd!=action.acc.cmd)return false;
+ if(started)return true;
  if(panel){finish();return true;}
  client=NULL;EnumWindows(findClient,0);
- if(!valid()){MessageBoxW(NULL,L"请先打开 OKSoundVault 主窗口，再执行本动作。",L"OKSoundVault",MB_OK);return true;}
+ if(!valid()){
+  if(!alreadyRunning()&&!launch()){
+   MessageBoxW(NULL,L"无法启动音效库。请打开新版 OKSoundVault，在帮助菜单重新安装到 REAPER。",L"OKSoundVault",MB_OK);return true;}
+  started=GetTickCount64();lastCheck=0;
+  if(!regfn("timer",tick)){cancelLaunch();MessageBoxW(NULL,L"请在音效库打开后再执行一次动作。",L"OKSoundVault",MB_OK);}
+  return true;
+ }
  original.length=sizeof(original);
  if(!GetWindowPlacement(client,&original)||IsHungAppWindow(client)||!IsWindowEnabled(client)||
  !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),GetWindowDpiAwarenessContext(client))){
@@ -123,10 +182,9 @@ static bool toggle(int cmd,int flag){
 failed:
  finish();MessageBoxW(NULL,L"无法停靠。请确认两个程序的权限和显示缩放一致。",L"OKSoundVault",MB_OK);return true;
 }
-static int (*regfn)(const char*,void*);
 __declspec(dllexport) int ReaperPluginEntry(HINSTANCE module,Host *host){
  if(!host){
-  finish();
+  cancelLaunch();finish();
   if(regfn){regfn("-hookcommand",toggle);regfn("-gaccel",&action);}
   UnregisterClassW(cname,instance);return 0;
  }

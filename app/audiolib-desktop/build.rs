@@ -2,6 +2,10 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap()=="windows" {
         let dir=std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let dock="../../tools/reaper/dock/dock.c";
+        println!("cargo:rerun-if-changed={dock}");
+        assert!(std::process::Command::new("clang-cl").args(["/nologo","/utf-8","/O2","/MT","/c",dock]).arg(format!("/Fo{}",dir.join("dock.obj").display())).status().unwrap().success());
+        assert!(std::process::Command::new("lld-link").current_dir(&dir).args(["/dll","/Brepro","dock.obj","kernel32.lib","user32.lib","/out:reaper_oksoundvault64.dll"]).status().unwrap().success());
         let obj=dir.join("okw.obj");
         println!("cargo:rerun-if-changed=whoosh/vault.cpp");
         println!("cargo:rerun-if-changed=whoosh/engine.hpp");

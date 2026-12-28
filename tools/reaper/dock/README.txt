@@ -1,11 +1,17 @@
-﻿OKSoundVault Dock 0.1.0  |  Windows x64 测试版
-完整解压后，任选一种方式安装。
-1. REAPER 动作列表 → 新建动作 → 加载 ReaScript，选择 Install-OKSoundVault-Dock.lua 并运行一次。
-2. 或通过 REAPER 选项 → 在资源管理器中显示 REAPER 资源路径，把 reaper_oksoundvault64.dll 复制到 UserPlugins 子目录。
-保存工程并重启 REAPER。启动一个 OKSoundVault 主窗口，结束扫描并关闭对话框后再进行首次测试。两边请使用相同的权限和 DPI 感知模式。
-按 ? 打开主动作列表，搜索 OKSoundVault，运行 OKSoundVault: Toggle dock / restore standalone window。可以自行绑定快捷键。
-首次位置由 REAPER 决定，如果没在底部，请拖动标签到底部 Docker。小面板可拖右侧和底部滚动条，在顶部还原按钮处滚轮可上下滚动。
-点击顶部恢复独立窗口，或再次运行动作。建议退出 REAPER、切换显示器、软件更新前先还原。
-此版本借用现有客户端窗口，无需重新建库。跨进程窗口可能有焦点、拖放、缩放或响应联动问题，首次请用空白工程。若 DPI 不兼容会拒绝停靠。
-卸载时先还原并退出 REAPER，移除 UserPlugins 中的 reaper_oksoundvault64.dll 即可。可从动作列表移除安装脚本。
-本地模拟窗口已测，尚未在真实 REAPER 内验证。源码在 source 目录。
+OKSoundVault Dock 0.2.0
+
+
+### 首次安装
+
+1. 完整解压到准备长期使用的本地文件夹。退出旧版，保存工程并关闭 REAPER，打开本目录的 OKSoundVault.exe。
+2. 选择「帮助 → 安装到 REAPER / 更新 Dock…」，核对客户端与插件目录，点「是」。若使用便携版，点「否」选择含 reaper.ini 的 REAPER 资源目录。请先运行过一次 REAPER。
+3. 重启 Windows 64 位 REAPER。按 ? 打开主动作列表，搜索 OKSoundVault。双击 OKSoundVault: Toggle dock / restore standalone window，或在动作列表的快捷键区域点「添加」绑定一个空闲按键。没有预占默认快捷键。
+4. 没有打开音效库时，动作会启动关联的客户端并等待窗口就绪，最长 30 秒。已有音效库窗口会直接复用。再次执行恢复独立窗口。建议先在空工程里试。首次停靠后可将标签拖到想要的位置。
+5. 模态弹窗、程序无响应、不同权限或 DPI 感知模式都可能阻止停靠。先关闭弹窗，保持两个程序运行权限和 DPI 模式一致。更新或退出 REAPER 前先恢复独立窗口。
+
+### 后续更新
+
+客户端内置 Dock DLL。首次手动安装后，原位置的客户端在正常启动和手动检查软件更新时检查已关联的 Dock。新版本在原目录启动时，若内置 Dock 版本更高则自动尝试替换，备份旧文件为 OKSoundVault.previous.bak。插件被使用时会提示退出 REAPER 后重试。更高版本、无法识别的文件和已删除的插件不会被自动覆盖或重装。
+更换程序目录后，在新目录打开 OKSoundVault 再执行一次「安装到 REAPER / 更新 Dock…」以重新绑定。多个版本共用音效库，请勿同时运行。关闭 REAPER 后可通过移除 UserPlugins 里的 reaper_oksoundvault64.dll 和 OKSoundVault.path 卸载。无需重建音效库。
+
+
