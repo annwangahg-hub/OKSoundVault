@@ -15,6 +15,15 @@ pub(crate) struct ResidentPeaks {
 }
 
 impl ResidentPeaks {
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.levels.capacity() * std::mem::size_of::<Vec<Vec<WaveformPeak>>>()
+            + std::iter::once(&self.base.peaks).chain(&self.levels).map(|level| {
+                level.capacity() * std::mem::size_of::<Vec<WaveformPeak>>()
+                    + level.iter().map(|lane| lane.capacity() * std::mem::size_of::<WaveformPeak>()).sum::<usize>()
+            }).sum::<usize>()
+    }
+
     pub(crate) fn new(base: WaveformData) -> Self {
         let mut levels = Vec::new();
         let mut previous = &base.peaks;

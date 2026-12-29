@@ -69,13 +69,24 @@ constexpr int CURVEBASE=GRANBASE+8*GS, CS=9, PRIOR_N=CURVEBASE+8*CS;
 enum {ADAPT=PRIOR_N,CHARACTER,FORCE,WEIGHT,SHARP,SPEEDP,AMPLITUDE,LINKDIST,
  SHAPE,INERTIA,CONTRAST,SMOOTHING,NORMALMIX,RANDOMHZ,ADV};
 enum {FREEZEG,FRPOS,SCANRATE,SIZEVAR,HITMS,HITST,HITDB,PICK,CURRENT,PROB,ADVSTEP=PROB+12};
-constexpr int N=ADV+ADVSTEP*8;
+constexpr int BANK_V1=ADV+ADVSTEP*8, LAYERED=BANK_V1, BANK_V2=LAYERED+1;
+enum {CLOUD=BANK_V2,LFOA,LFOB,MODPITCH,MODWIDTH,MODCOLOR,MODGAIN,DAMPSTYLE,CROSSDUCK,WHOLEHIT,ASYMMETRY};
+constexpr int BANK_V3=ASYMMETRY+1, MASS=BANK_V3, N=MASS+1;
 int adv(int j,int k){return ADV+j*ADVSTEP+k;}
 int curveBase(int j){return CURVEBASE+j*CS;}
 int grain(int j,int k){return GRANBASE+j*GS+k;}
 
 int at(int j,int p){return GLOBAL+j*STRIDE+p;}
 Par info(int i){
+ if(i==MASS)return {"Mass %",0,100,55};
+ if(i>=CLOUD){
+  static Par motion[]={{"Grain mix",0,100,36},{"LFO A Hz",.1,14,2.1},{"LFO B Hz",.1,24,6.7},
+   {"A pitch",0,2,.42},{"B width",0,100,45},{"A tone",0,100,38},{"B level",0,40,8},
+   {"Damping",0,2,0,true},{"Mask %",0,100,58},{"Full hits",0,1,1,true},{"Asym %",-90,90,18}};
+  static_assert(sizeof(motion)/sizeof(Par)==BANK_V3-CLOUD);
+  return motion[i-CLOUD];
+ }
+ if(i==LAYERED)return {"Independent layers",0,1,0,true};
  static Par g[]={{"Length ms",80,4000,620},{"Motion",0,7,1,true},{"Range m",1,45,10},{"Near m",.2,12,1.5},{"Doppler %",0,150,78},{"Width %",0,100,85},{"Air loss %",0,100,55},{"Output dB",-48,6,-8},{"Reverse path",0,1,0,true},{"Seed",1,999999,52,true},{"Solo (0 off)",0,8,0,true},{"Fire",0,1,0,true},{"Input",0,2,0,true},{"Trigger dB",-72,-6,-36},{"Lock path",0,1,1,true}};
  if(i<GLOBAL)return g[i];
  if(i>=ADV){
@@ -348,12 +359,20 @@ void fft(vector<Bin>&a,bool inverse){
   while(j&bit){j^=bit;bit>>=1;}
   j^=bit;if(i<j)swap(a[i],a[j]);
  }
+ // Reuse twiddles across all frames on this worker. Grow by stage,
+ // preserving the original multiplication order in both directions.
+ static thread_local vector<Bin> plans[2];
+ auto& plan=plans[inverse?1:0];
  for(int len=2;len<=block;len*=2){
-  Bin step=polar(1.,(inverse?tau:-tau)/len);
+  int half=len/2;
+  if(int(plan.size())<len){
+   plan.resize(len);
+   Bin step=polar(1.,(inverse?tau:-tau)/len),phase=1.;
+   for(int j=0;j<half;j++,phase*=step)plan[half+j]=phase;
+  }
   for(int i=0;i<block;i+=len){
-   Bin phase=1.;
-   for(int j=0;j<len/2;j++,phase*=step){
-    Bin left=a[i+j],right=phase*a[i+j+len/2];
+   for(int j=0;j<half;j++){
+    Bin left=a[i+j],right=plan[half+j]*a[i+j+half];
     a[i+j]=left+right;a[i+j+len/2]=left-right;
    }
   }
@@ -418,7 +437,7 @@ void polish(Sample&src,U seed,double abstract){
  channel(src.v);channel(src.side);
 }
 }
-Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abstraction,double continuity=0.){
+Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abstraction,double continuity=0.,bool soft=false){
  auto y=make_shared<Sample>();y->hz=48000;y->v.resize(count);
  if(!w.side.empty())y->side.resize(count);
  int len=end-first;
@@ -428,6 +447,14 @@ Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abst
  for(int i=0;i<len;i++)env[i/hop]+=w.energyAt(first+i)/hop;
  double peak=*max_element(env.begin(),env.end());
  if(peak<1e-12)return y;
+ // Smooth the normalization envelope rather than resetting gain on each attack.
+ if(soft){
+  auto bed=env;
+  double z=bed.front();
+  for(auto&e:bed){z+=.31*(e-z);e=z;}
+  for(auto it=bed.rbegin();it!=bed.rend();++it){z+=.31*(*it-z);*it=z;}
+  for(size_t i=0;i<env.size();i++)env[i]=.28*env[i]+.72*bed[i];
+ }
  vector<int> usable;
  for(int i=0;i<int(env.size());++i)if(env[i]>peak*.0005)usable.push_back(i);
  // Reduce isolated impacts. Keep short recordings and sustained notes intact.
@@ -441,9 +468,9 @@ Audio powerTexture(const Sample&w,int first,int end,int count,U seed,double abst
  }
  // Overlap independent reads. Use a common offset and rate for L and R.
  const int voices=12-int(round(8*continuity));
- const int grainLimit=int(9200+18300*continuity);
+ const int grainLimit=soft?int(19200+12500*continuity):int(9200+18300*continuity);
  for(int layer=0;layer<voices;++layer){
-  double speed=(.72+.62*(noise(seed)+1))*w.hz/48000.;
+  double speed=(soft?1.08+.31*noise(seed):.72+.62*(noise(seed)+1))*w.hz/48000.;
 
   int n=max(8,min(grainLimit,int((len-1)/speed)));
   double sign=noise(seed)<0?-1.:1.;
@@ -650,7 +677,7 @@ struct Voice{
 
  Params v{};array<Audio,8>a;Unit u[8]{};double sr=48000,last=0,ratio=1,vel=1;int n=0,total=0;
  double distance(Point b){return sqrt(v[CLOSEST]*v[CLOSEST]+v[RANGE]*v[RANGE]*(b.x*b.x+b.y*b.y));}
- void start(const Params&p,const array<Audio,8>&wav,double rate,double velocity){
+ void start(const Params&p,const array<Audio,8>&wav,double rate,double velocity,bool softPass=false){
  subtle.clear();v=p;a=wav;sr=rate;
  if(v[LINKDIST])v[CLOSEST]=clamp(v[CLOSEST]*v[SPEEDP]*.01,.2,12.);
  originals={};mixNorm=1;
@@ -702,7 +729,7 @@ struct Voice{
    dryFirst[j]=start;dryEnd[j]=end;
   }
  }
- a[j]=power?powerTexture(w,start,end,frames,u[j].seed,max(0.,1.-.02*v[CHARACTER]),continuity):fitTime(w,start,end,frames);
+ a[j]=power?powerTexture(w,start,end,frames,u[j].seed,max(0.,1.-.02*v[CHARACTER]),continuity,j==1&&softPass):fitTime(w,start,end,frames);
  v[grain(j,SCANSTART)]=0;v[grain(j,SCANEND)]=100;v[at(j,OFFSET)]=0;
  }else u[j].origin=(l[FLIP]?1-pivot:pivot)*span-elapsed;
  }}

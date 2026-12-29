@@ -75,6 +75,11 @@ impl WaveSource {
         &self.key
     }
 
+    pub(super) fn reuse_key(&self) -> Option<(String, String, u64)> {
+        self.local_stamp.as_ref()?.modified?;
+        Some((self.key.clone(), self.file.file_path.clone(), self.file.channels as u64))
+    }
+
     pub(super) fn peak_request(&self) -> WaveformRequest {
         crate::waveform_peaks::source_request(self.total_frames(), self.file.channels)
     }

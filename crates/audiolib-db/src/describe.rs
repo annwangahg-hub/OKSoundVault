@@ -197,6 +197,30 @@ fn typo(a:&str,b:&str)->bool {
 type Groups=Vec<Vec<String>>;
 #[derive(Default)]
 struct Plan { core:Groups, extra:Groups, deny:Groups }
+type Term = (&'static str, &'static str, bool);
+struct Vocabulary {
+    buckets: std::collections::HashMap<char, Vec<Term>>,
+    english: Vec<Term>,
+}
+static VOCAB: std::sync::LazyLock<Vocabulary> = std::sync::LazyLock::new(|| {
+    let mut buckets = std::collections::HashMap::<char, Vec<Term>>::new();
+    let mut english = Vec::new();
+    for (line, modifier) in WORDS.lines().map(|l|(l,false)).chain(MODS.lines().map(|l|(l,true))) {
+        for w in line.split_whitespace() {
+            let term = (w, line, modifier);
+            buckets.entry(w.chars().next().unwrap()).or_default().push(term);
+            if w.is_ascii() { english.push(term); }
+        }
+    }
+    // Stable ordering preserves both tie rules: literal first, description last.
+    for bucket in buckets.values_mut() {
+        bucket.sort_by_key(|(w,_,_)|std::cmp::Reverse(w.len()));
+    }
+    Vocabulary { buckets, english }
+});
+fn terms_for(c: char) -> impl Iterator<Item=Term> {
+    VOCAB.buckets.get(&c).into_iter().flatten().copied()
+}
 fn parse(text:&str)->Plan {
     let mut p=Plan::default();
     if text.len()>1024{return p}
@@ -215,10 +239,8 @@ fn parse(text:&str)->Plan {
             if !ch.is_alphanumeric(){rest=rest[ch.len_utf8()..].trim_start();continue}
             let n=if ch.is_ascii(){rest.bytes().take_while(|b|b.is_ascii_alphanumeric()).count()}else{0};
             let word=&rest[..n];
-            let entries=|| WORDS.lines().map(|l|(l,false)).chain(MODS.lines().map(|l|(l,true)))
-                .flat_map(|(l,m)|l.split_whitespace().map(move|w|(w,l,m)));
-            let found=entries().filter(|(w,_,_)| if n==0 {rest.starts_with(*w)}else{word==*w}).max_by_key(|(w,_,_)|w.len())
-                .or_else(|| if n>0 {entries().find(|(w,_,_)|typo(word,w))}else{None});
+            let found=terms_for(ch).filter(|(w,_,_)| if n==0 {rest.starts_with(*w)}else{word==*w}).max_by_key(|(w,_,_)|w.len())
+                .or_else(|| if n>0 {VOCAB.english.iter().copied().find(|(w,_,_)|typo(word,w))}else{None});
             let (len,group,modifier)=if let Some((key,line,m))=found {
                 recognized=true;
                 (if n>0{n}else{key.len()},line.split_whitespace().map(str::to_owned).collect(),m)
@@ -268,14 +290,8 @@ pub fn tags(meta:&str)->Vec<String>{
 }
 // Longest match keeps compounds such as 风铃 intact, even when the tokenizer splits them.
 pub(crate) fn keyword_prefix(text: &str) -> Option<(&'static str, &'static str)> {
-    static LOOKUP: std::sync::LazyLock<Vec<(&str, &str)>> = std::sync::LazyLock::new(|| {
-        let mut entries: Vec<_> = WORDS.lines().chain(MODS.lines())
-            .flat_map(|line| line.split_whitespace().filter(|w| !w.is_ascii()).map(move |w| (w,line)))
-            .collect();
-        entries.sort_by_key(|(w,_)| std::cmp::Reverse(w.len()));
-        entries
-    });
-    LOOKUP.iter().copied().find(|(word,_)| text.starts_with(word))
+    terms_for(text.chars().next()?).find(|(word,_,_)| !word.is_ascii() && text.starts_with(word))
+        .map(|(word,line,_)|(word,line))
 }
 
 pub fn automatic(text:&str)->bool{
@@ -336,4 +352,19 @@ pub fn coverage(query:&str,meta:&str)->String{
         let hits=p.core.iter().chain(&p.extra).filter(|g|g.iter().any(|w|meta.contains(w))).count();
         format!("[{}%] ",(hits*100+total/2)/total)
     })
+}
+
+#[test]
+fn vocabulary_preserves_longest_literal_and_typo_order() {
+    let lines = || WORDS.lines().chain(MODS.lines());
+    for w in lines().flat_map(str::split_whitespace).filter(|w| !w.is_ascii()) {
+        let expected = lines().find(|line|line.split_whitespace().any(|word|word==w));
+        assert_eq!(keyword_prefix(w).map(|(_,line)|line),expected);
+    }
+    // An English word can occur in multiple synonym groups. Typos
+    // choose the first group, while exact ties choose the last.
+    let first = lines().find(|line|line.split_whitespace().any(|w|typo("sowrd",w))).unwrap();
+    assert_eq!(parse("sowrd").core[0],first.split_whitespace().collect::<Vec<_>>());
+    let last = lines().filter(|line|line.split_whitespace().any(|w|w=="sword")).last().unwrap();
+    assert_eq!(parse("sword").core[0],last.split_whitespace().collect::<Vec<_>>());
 }

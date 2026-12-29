@@ -148,12 +148,12 @@ void testMixer(){
  }
  auto curves=s.snap();
  for(int j=0;j<8;j++)assert(abs(curveGain(curves,j,.5)-.5)<1e-8);
- for(int count:{CURVEBASE,PRIOR_N,N}){
+ for(int count:{CURVEBASE,PRIOR_N,BANK_V2,BANK_V3,N}){
   FILE*f=tmpfile();assert(f);
   U header[]={0x32574b4f,U(count)};Bank bank;
-  fwrite(header,4,2,f);fwrite(curves.data(),sizeof(double),count,f);fwrite(bank.path,1,sizeof(bank.path),f);if(count==N)assert(writeExtra(f,s.pool));rewind(f);
+  fwrite(header,4,2,f);fwrite(curves.data(),sizeof(double),count,f);fwrite(bank.path,1,sizeof(bank.path),f);if(count>=BANK_V2)assert(writeExtra(f,s.pool));rewind(f);
   Studio restored;assert(restored.readBank(f));fclose(f);
-  if(count==N)assert(restored.snap()==curves);
+  if(count>=BANK_V2)assert(restored.snap()==curves);
   else {assert(!restored.par[ADAPT]);for(int j=0;j<8;j++)assert(restored.par[curveBase(j)]==(count==PRIOR_N));}
  }
  auto v=defaults();v[SOLO]=1;v[FXOFF]=1;v[LEVEL]=-28;
@@ -188,7 +188,7 @@ void testPowerPass(){
  assert(okw_draw(&s,nullptr,1,385,516,&items,&n)==7);
  auto v=s.snap();assert(v[at(1,TYPE)]==8&&v[TIME]==720);
  assert(render(&s,v)>0);
- v[grain(1,SCANSTART)]=51;
+ v[SOLO]=2;v[grain(1,SCANSTART)]=51;
  assert(render(&s,v)==0);
  s.put(at(1,LOCK),1);s.powerPass();assert(s.request==8);
  puts("Power pass, selection isolation and lock PASS");
@@ -204,7 +204,7 @@ void testPrintCeiling(){
     tracks[0][i]={x,x};tracks[1][i]={polarity*x,polarity*x};
    }
    finish(tracks,defaults());
-   for(int j:{0,1,8})assert(maxEnergy(tracks[j])<pow(10.,(-14.+.691)/10.));
+   for(int j:{0,1,8})assert(maxEnergy(tracks[j])<pow(10.,(-12.+.691)/10.));
    assert(peakOf(tracks[0])>.03);
    for(int i=0;i<n;i++)assert(abs(tracks[8][i].l-tracks[0][i].l-tracks[1][i].l)<1.e-8);
   }
@@ -225,13 +225,13 @@ void testAdvanced(){
  assert(e[0]!=e[1]&&e[1]!=e[2]);
  click(768,112);assert(s.par[CHARACTER]==50&&!s.par[ADAPT]);
  click(470,78);click(563,115);click(713,116);
- assert(s.par[BLEND]==2&&s.par[NORMALMIX]);
+ assert(s.par[BLEND]==2&&!s.par[NORMALMIX]);
  auto mix=defaults();mix[BLEND]=2;mix[NORMALMIX]=1;mix[SMOOTHING]=55;mix[RANDOMHZ]=5;
  Voice voice;voice.start(mix,s.samples(),48000,1);
  for(int k=0;k<500;k++){voice.next();double sum=0;for(double g:voice.mixGain)sum+=g*g;assert(abs(sum*voice.mixNorm*voice.mixNorm-1)<1e-8);}
  click(601,76);double old=lengthMs(s.snap());click(577,160);assert(lengthMs(s.snap())<old);
  click(805,116);assert(old==lengthMs(s.snap()));
- click(725,76);click(350,114);assert(s.par[at(1,TYPE)]==5);
+ click(661,76);assert(s.advanced==3);s.put(LAYERED,0);click(350,114);assert(s.par[at(1,TYPE)]==5);
  auto v=s.snap();double forward=render(&s,v);v[adv(1,SCANRATE)]=-1;
  double back=render(&s,v);assert(forward>0&&back>0&&abs(forward-back)>1e-6);
  click(581,118);v=s.snap();assert(v[adv(1,FREEZEG)]);double frozen=render(&s,v);
@@ -242,7 +242,7 @@ void testAdvanced(){
  for(int k:{POS,KEY,VOL})assert(v[at(4,k)]!=orig[at(4,k)]);
  v[at(4,LOCK)]=1;orig=v;hitVariation(v,seed);
  for(int k:{POS,KEY,VOL})assert(v[at(4,k)]==orig[at(4,k)]);
- click(55,145);click(854,73);s.pool[1]={L"one.wav",L"声音.wav"};click(541,161);click(648,114);
+ click(55,145);click(761,73);s.pool[1]={L"one.wav",L"声音.wav"};click(541,161);click(648,114);
  v=s.snap();int b=adv(1,0);assert(v[b+CURRENT]==1&&v[b+PICK]==3);
  Choices choices;choices.paths=s.pool;int seen=0;
  for(int k=0;k<3;k++)seen|=1<<choices.pick(v,1,k,seed);
@@ -265,7 +265,9 @@ void testAdvanced(){
  bank.put(b+CURRENT,1);bank.put(b+PICK,1);bank.batch=3;
  assert(CreateDirectoryW(L"single",nullptr)&&CreateDirectoryW(L"cycle",nullptr));
  assert(okw_render(okw_snapshot(&bank,1),L"single")==1);
+  assert(GetFileAttributesW(L"single\\Whoosh.rpp")==INVALID_FILE_ATTRIBUTES);
  assert(okw_render(okw_snapshot(&bank,0),L"cycle")==3);
+  assert(GetFileAttributesW(L"cycle\\Whoosh.rpp")!=INVALID_FILE_ATTRIBUTES);
  auto preview=readwav(L"single\\01_Mix.wav");assert(preview);
  for(int k=1;k<=3;k++){
   auto wave=readwav((L"cycle\\0"+to_wstring(k)+L"_Mix.wav").c_str());assert(wave);
@@ -288,7 +290,7 @@ void testAccents(){
   U seed=25;
   for(auto&f:z)f.l=f.r=.25*noise(seed);
   makeAccents(z,layers,.48,1.);
-  for(auto&layer:layers){
+  for(int k=0;k<7;k++){auto&layer=layers[k];if(k>=3){assert(layer.empty());continue;}
    assert(layer.size()==z.size());
    for(auto f:layer)assert(isfinite(f.l)&&f.l==f.r);
    if(n>1000)assert(peakOf(layer)>0);

@@ -46,18 +46,29 @@ pub fn render_design(layers:Vec<(Layer,u32,String)>,dir:&Path,preview:Option<f32
         if (end-start) as f64*target as f64/rate as f64>48000.*120.{return Err("变调后最长 120 秒，请先框选片段".into())}
         d.process=Some(Process{eq:Eq::new(rate,false),fx:l.fx,start,end,cursor:start,fade:(rate as u64/200).max(1)});
         let mut dec=ResampledDecoder::new_bounded(d,target,start,end).map_err(|e|e.to_string())?;
-        let mut stem=Vec::new();
+        // Preview needs only the sum. Place each decoded block directly
+        // at its delay, preserving the original per-sample addition order.
+        let offset=delay.min(3000) as usize*96;
+        let mut cursor=offset;
+        let mut stem=if preview.is_none(){vec![0f32;offset]}else{Vec::new()};
         let gain=10f32.powf(l.gain.clamp(-60.,12.)/20.);
         loop{
             let block=dec.next().map_err(|e|e.to_string())?;
             if block.is_empty(){break}
-            for frame in block.chunks_exact(ch){stem.extend([frame[0]*gain,frame[1.min(ch-1)]*gain]);}
+            let samples=block.len()/ch*2;
+            if mix.len()<cursor+samples{mix.resize(cursor+samples,0f32)}
+            if preview.is_none(){stem.reserve(samples)}
+            for frame in block.chunks_exact(ch){
+                let l=frame[0]*gain;
+                let r=frame[1.min(ch-1)]*gain;
+                if !l.is_finite() || !r.is_finite(){return Err("解码失败或音频无效".into())}
+                mix[cursor]+=l;
+                mix[cursor+1]+=r;
+                cursor+=2;
+                if preview.is_none(){stem.extend([l,r]);}
+            }
         }
-        if stem.is_empty() || !stem.iter().all(|x|x.is_finite()){return Err("解码失败或音频无效".into())}
-        let offset=delay.min(3000) as usize*96;
-        if offset>0{stem.resize(stem.len()+offset,0.);stem.rotate_right(offset);}
-        if mix.len()<stem.len(){mix.resize(stem.len(),0f32)}
-        for (x,y) in mix.iter_mut().zip(&stem){*x+=y}
+        if cursor==offset{return Err("解码失败或音频无效".into())}
         if preview.is_none(){
             let name=format!("Layer-{}.wav",i+1);
             let title=if role.is_empty(){format!("Layer {}",i+1)}else{role.replace(['"','\r','\n']," ")};
@@ -67,7 +78,8 @@ pub fn render_design(layers:Vec<(Layer,u32,String)>,dir:&Path,preview:Option<f32
         }
     }
     let peak=mix.iter().fold(1f32,|a,v|a.max(v.abs()));
-    for v in &mut mix{*v*=preview.unwrap_or(1.).clamp(0.,1.)/peak;}
+    let volume=preview.unwrap_or(1.).clamp(0.,1.)/peak;
+    for v in &mut mix{*v*=volume;}
     let path=dir.join("Mix.wav");
     wav(&path,&mix,preview.is_some())?;
     if preview.is_none(){

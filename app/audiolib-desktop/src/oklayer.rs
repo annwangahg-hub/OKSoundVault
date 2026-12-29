@@ -144,6 +144,9 @@ fn search(db:&Path,q:&str)->Result<Set,String>{
  }
  let mut cmd=conn.prepare(&sql).map_err(|e|e.to_string())?;
  let mut cur=cmd.query([]).map_err(|e|e.to_string())?;
+ // Query boosts are invariant across every candidate in a full-library search.
+ let weighted:Vec<Vec<_>>=roles.iter().map(|(_,terms)|terms.iter()
+    .map(|word|(word,if q.contains(word){8}else{0})).collect()).collect();
  let mut best=vec![Vec::<(i32,Clip)>::new();roles.len()];
  while let Some(row)=cur.next().map_err(|e|e.to_string())?{
  let Ok(path)=row.get::<_,String>(0)else{continue};
@@ -153,17 +156,18 @@ fn search(db:&Path,q:&str)->Result<Set,String>{
  if deny.iter().any(|x|name.contains(x)||meta.contains(x)||folder.contains(x)){continue}
  let dur=row.get::<_,f64>(2).unwrap_or_default();
  if !dur.is_finite()||dur<=0.{continue}
- for (i,(_,terms)) in roles.iter().enumerate(){
+ for (i,terms) in weighted.iter().enumerate(){
  let mut score=0;let mut why="";
- for word in terms{
+ for &(word,bonus) in terms{
  let pts=if name.contains(word){9}else if meta.contains(word){5}else if folder.contains(word){2}else{continue};
  if why.is_empty(){why=word}
- score+=pts+if q.contains(word){8}else{0};
+ score+=pts+bonus;
  }
  if score==0{continue}
  let list=&mut best[i];if list.len()==32&&list.last().unwrap().0>=score{continue}
- list.push((score,Clip{path:PathBuf::from(&path),start:0.,end:dur.min(8.),why:why.into()}));
- list.sort_by_key(|p|-p.0);list.truncate(32);
+ let pos=list.partition_point(|(value,_)|*value>=score);
+ list.insert(pos,(score,Clip{path:PathBuf::from(&path),start:0.,end:dur.min(8.),why:why.into()}));
+ list.truncate(32);
  }}
  drop(cur);drop(cmd);drop(conn);
  let mut exists=std::collections::HashMap::new();

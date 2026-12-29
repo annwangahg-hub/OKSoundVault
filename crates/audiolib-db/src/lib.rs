@@ -1788,9 +1788,9 @@ fn finish_scan_transaction(
         ensure_scan_seen_table(tx)?;
         progress.removed = tx.execute(
                 &format!(
-                    "UPDATE audio_files SET missing=1 WHERE {scope} AND missing=0 AND (lower(filename) LIKE '%.wav' OR lower(filename) LIKE '%.flac' OR lower(filename) LIKE '%.ogg' OR lower(filename) LIKE '%.oga' OR lower(filename) LIKE '%.mp3' OR lower(filename) LIKE '%.aif' OR lower(filename) LIKE '%.aiff' OR lower(filename) LIKE '%.bwf')
+                    "UPDATE audio_files SET missing=1 WHERE {scope} AND missing=0
                 AND (seen_scan_id IS NULL OR seen_scan_id<>?2)
-                AND NOT EXISTS(SELECT 1 FROM temp.scan_seen s WHERE s.session_id=?2 AND s.audio_id=audio_files.id)"
+                AND CASE WHEN EXISTS(SELECT 1 FROM temp.scan_seen s WHERE s.session_id=?2 AND s.audio_id=audio_files.id) THEN 0 ELSE (lower(filename) LIKE '%.wav' OR lower(filename) LIKE '%.flac' OR lower(filename) LIKE '%.ogg' OR lower(filename) LIKE '%.oga' OR lower(filename) LIKE '%.mp3' OR lower(filename) LIKE '%.aif' OR lower(filename) LIKE '%.aiff' OR lower(filename) LIKE '%.bwf') END"
                 ),
                 params![scope_value, progress.session_id, path_identity::comparison_key(&stored_root)],
             )
@@ -2146,25 +2146,34 @@ impl SqliteProvider {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .wav = Some((cache_revision, membership.clone()));
             }
-            (Some(membership), exclude)
+            if exclude && membership_rows == 0 {
+                (None, false)
+            } else {
+                (Some(membership), exclude)
+            }
         };
-        let mut total_count = 0u64;
-        let mut page_ids = Vec::with_capacity(request.limit);
-        for (index, id) in ids.iter().copied().enumerate() {
-            if index.is_multiple_of(1024) {
-                check_cancel()?;
+        check_cancel()?;
+        let (total_count, page_ids) = if let Some(set) = membership {
+            let mut total_count = 0u64;
+            let mut page_ids = Vec::with_capacity(request.limit.min(ids.len()));
+            for (index, id) in ids.iter().copied().enumerate() {
+                if index.is_multiple_of(1024) {
+                    check_cancel()?;
+                }
+                if set.contains(&id) == exclude {
+                    continue;
+                }
+                if total_count >= request.offset as u64 && page_ids.len() < request.limit {
+                    page_ids.push(id);
+                }
+                total_count += 1;
             }
-            if membership
-                .as_ref()
-                .is_some_and(|set| set.contains(&id) == exclude)
-            {
-                continue;
-            }
-            if total_count >= request.offset as u64 && page_ids.len() < request.limit {
-                page_ids.push(id);
-            }
-            total_count += 1;
-        }
+            (total_count, page_ids)
+        } else {
+            let start = request.offset.min(ids.len());
+            let end = start.saturating_add(request.limit).min(ids.len());
+            (ids.len() as u64, ids[start..end].to_vec())
+        };
         check_cancel()?;
         let results = hydrate_ranked_ids(tx, &page_ids)?;
         Ok(Some(SearchPage {

@@ -660,8 +660,12 @@ struct WaveJob {
     width: u32,
     height: u32,
 }
+#[path = "recent_peaks.rs"]
+mod recent_peaks;
+
 #[derive(Default)]
 struct WaveQueue {
+    cache_epoch: u64,
     loading_remote: bool,
     source_key: String,
     pending: Option<WaveJob>,
@@ -6516,7 +6520,7 @@ impl Controller {
         }
         let generation = self.selection_generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.clear_remote_audition_status();
-        self.invalidate_waveform();
+        self.cancel_waveform(false);
         self.remote_audio_cancel
             .lock()
             .unwrap()
@@ -6933,8 +6937,10 @@ impl Controller {
         let mut resident: Option<(
             Arc<AtomicBool>,
             waveform_selection::WaveSource,
-            crate::waveform_peaks::ResidentPeaks,
+            Arc<crate::waveform_peaks::ResidentPeaks>,
         )> = None;
+        let mut recent = recent_peaks::Recent::new(4, 24 * 1024 * 1024);
+        let mut epoch = 0;
         loop {
             let mut queue = self.waveform_job.lock().unwrap();
             while queue.pending.is_none() && !self.shutdown.load(Ordering::Acquire) {
@@ -6944,12 +6950,28 @@ impl Controller {
                 {
                     resident = None;
                 }
-                queue = self.waveform_wake.wait(queue).unwrap();
+                if queue.cache_epoch != epoch {
+                    recent.clear();
+                    epoch = queue.cache_epoch;
+                }
+                if recent.is_empty() {
+                    queue = self.waveform_wake.wait(queue).unwrap();
+                } else {
+                    let (guard, timeout) = self.waveform_wake.wait_timeout(
+                        queue, std::time::Duration::from_secs(60)
+                    ).unwrap();
+                    queue = guard;
+                    if timeout.timed_out() { recent.clear(); }
+                }
             }
             if self.shutdown.load(Ordering::Acquire) {
                 return;
             }
             let mut job = queue.pending.take().unwrap();
+            if queue.cache_epoch != epoch {
+                recent.clear();
+                epoch = queue.cache_epoch;
+            }
             drop(queue);
             if job.cancel.load(Ordering::Acquire) {
                 continue;
@@ -6960,7 +6982,21 @@ impl Controller {
             {
                 resident = None;
                 let result = survive_panic(
-                    || self.load_waveform_source(&mut job),
+                    || {
+                        job.source.bind_source_version(self, &job.cancel)?;
+                        if job.cancel.load(Ordering::Acquire) { return Err(String::new()); }
+                        let key = job.source.reuse_key();
+                        if let Some(ref k) = key && let Some(peaks) = recent.get(k) {
+                            job.source.check_local_version()?;
+                            return Ok(peaks);
+                        }
+                        let peaks = Arc::new(self.load_waveform_source(&mut job)?);
+                        if job.cancel.load(Ordering::Acquire) { return Err(String::new()); }
+                        if let Some(k) = key {
+                            recent.insert(k, peaks.clone(), peaks.allocated_bytes());
+                        }
+                        Ok(peaks)
+                    },
                     || {
                         internal_error(
                             self.chinese.load(Ordering::Acquire),
@@ -7075,7 +7111,6 @@ impl Controller {
         self: &Arc<Self>,
         job: &mut WaveJob,
     ) -> Result<crate::waveform_peaks::ResidentPeaks, String> {
-        job.source.bind_source_version(self, &job.cancel)?;
         let request = job.source.peak_request();
         let data = match &job.source.remote_version {
             Some(version) => self.remote_waveform(
@@ -7121,6 +7156,7 @@ impl Controller {
                     )
                 {
                     job.source.check_local_version()?;
+                    if job.cancel.load(Ordering::Acquire) { return Err(String::new()); }
                     return Ok(crate::waveform_peaks::ResidentPeaks::new(env.wave));
                 }
                 audiolib_audio::cached_waveform_with_cancel(
@@ -7133,6 +7169,7 @@ impl Controller {
             }
         };
         job.source.check_local_version()?;
+        if job.cancel.load(Ordering::Acquire) { return Err(String::new()); }
         Ok(crate::waveform_peaks::ResidentPeaks::new(data))
     }
 
@@ -7153,6 +7190,7 @@ impl Controller {
         let studio = *self.theme.lock().unwrap() == STUDIO_THEME;
         let projected=audiolib_audio::studio::track_view(data,Path::new(&job.source.file.file_path),job.view.range(job.duration).0,&job.cancel);
         let data=projected.as_ref().unwrap_or(data);
+        if job.cancel.load(Ordering::Acquire) { return; }
         let (pixels, mask) = render_waveform_layers(data, job.width, job.height, job.view, studio);
         let info = format!(
             "{} ch · {:.1} kHz · {}",
@@ -7206,7 +7244,12 @@ impl Controller {
     }
 
     fn invalidate_waveform(&self) {
+        self.cancel_waveform(true);
+    }
+
+    fn cancel_waveform(&self, purge: bool) {
         let mut queue = self.waveform_job.lock().unwrap();
+        if purge { queue.cache_epoch = queue.cache_epoch.wrapping_add(1); }
         self.waveform_generation.fetch_add(1, Ordering::AcqRel);
         self.waveform_cancel
             .lock()

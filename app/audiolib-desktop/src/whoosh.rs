@@ -3,6 +3,14 @@ use std::{path::{PathBuf,Path},os::windows::ffi::OsStrExt,sync::mpsc::{self,Rece
 #[repr(C)]
 struct Item {x:f32,y:f32,w:f32,h:f32,color:u32,style:i32,align:i32,text:[u16;160]}
 unsafe extern "C"{
+ fn okw_take_layers(s:usize)->bool;
+ fn okw_lane_path(s:usize,j:i32,path:*mut u16);
+ fn okw_timbre(a:usize,out:*mut f64)->bool;
+ fn okw_body_timbre(s:usize,out:*mut f64)->bool;
+ fn okw_contact_score(a:usize,j:i32)->f64;
+ fn okw_match(s:usize,a:usize,j:i32,p:*const u16);
+ fn okw_candidate(s:usize,j:i32)->bool;
+ fn okw_layer_key(s:usize,path:*mut u16)->u64;
  fn okw_follow(s:usize,a:usize,p:*const u16,first:i32);
  fn okw_new()->usize;
  fn okw_free(s:usize);
@@ -29,10 +37,13 @@ impl Drop for Snapshot{fn drop(&mut self){unsafe{okw_dropjob(self.0)}}}
 impl Snapshot{fn render(mut self,p:&Path)->i32{unsafe{okw_render(std::mem::take(&mut self.0),wide(p).as_ptr())}}}
 enum Done{
  Loaded(Audio,i32,PathBuf,i64),
+ Matched(Vec<(i32,Audio,PathBuf,i64)>,u64),
  Printed(PathBuf,i32),
  Heard(tempfile::TempDir,f32,Option<f32>,f32,u64,f32,[f32;140]),
 }
+type CancelLayers=Arc<std::sync::atomic::AtomicBool>;
 struct Session{
+ matching:Option<CancelLayers>,
  s:usize,pending:Option<Receiver<Result<Done,String>>>,cache:Option<tempfile::TempDir>,playing:Option<(Instant,f32,f32,u64)>,
  export:Option<PathBuf>,ids:[i64;8],monitor:f32,approved:bool,wait:Option<Instant>,following:bool,started:bool,refresh:Option<Instant>,
 }
@@ -87,7 +98,218 @@ fn generate(job:Snapshot,preview:bool,volume:f32,ticket:u64)->Result<Done,String
  Ok(Done::Heard(tmp,pk,rms,size as f32/192000.,ticket,volume,bins))
 }
 fn info(ui:&AppWindow,t:impl Into<slint::SharedString>){ui.set_who_status(t.into());}
+// Bounded FTS lookup on a worker. No folder walk or full table fallback.
+fn material_distance(a:&[f64;5],b:&[f64;5])->f64{
+ let bands=(0..4).map(|k|(a[k]-b[k]).powi(2)).sum::<f64>();
+ (bands+0.24*(a[4]-b[4]).powi(2)).sqrt()
+}
+// English material tags must not turn "chair", "firewood" or "body" into
+// unrelated material hits. Chinese tags can occur inside a compound filename.
+fn material_tag(label:&str, word:&str)->bool {
+ if !word.is_ascii(){return label.contains(word)}
+ label.split(|c:char|!c.is_ascii_alphabetic()).any(|t| {
+  t==word || t.strip_suffix('s')==Some(word) ||
+  matches!(t.strip_prefix(word),Some("hit"|"impact"|"slam"|"crash"|"drop"|"strike"|"clash"|"whoosh"))
+ })
+}
+fn contact_distance(tone:&[f64;5],sig:&[f64;5],lane:i32)->f64{
+ // Compare the useful part of the spectrum of each contact. A bass support
+ // should still have weight even when the source is a bright blade.
+ let w=match lane{
+  4=>[0.08,0.32,1.15,1.55,0.05],
+  5=>[1.05,1.1,0.22,0.08,0.08],
+  6=>[0.8,1.25,1.2,0.85,0.10],
+  _=>[1.,1.,1.,1.,0.24],
+ };
+ (0..5).map(|k|w[k]*(tone[k]-sig[k]).powi(2)).sum::<f64>().sqrt()
+}
+fn find_layers(tone:[f64;5],db:&Path,name:&str,ids:[i64;8],roles:Vec<i32>,key:u64,paths:Vec<String>,cancel:CancelLayers)->Result<Done,String>{
+ let conn=rusqlite::Connection::open_with_flags(db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    .map_err(|_|"无法打开本地索引")?;
+ conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(|e|e.to_string())?;
+ let original=conn.query_row("SELECT file_path FROM audio_files WHERE id=?1",[ids[1]],|r|r.get::<_,String>(0)).ok();
+ let name=original.as_deref().unwrap_or(name);
+ let name=Path::new(name).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+ let groups=["metal metallic sword blade armor armour steel brass clang 刀 剑 铁 金属 盔甲 铜","cloth fabric silk leather 布 丝绸 皮革",
+ "rock stone debris gravel 石 碎石","water splash liquid 水","fire flame burn 火","wood wooden timber plank 木",
+ "animal growl roar beast 兽 吼","machine mech engine servo 机械 引擎","punch flesh fist 拳 肉"];
+ let family=groups.iter().find(|g|g.split_whitespace().any(|t|material_tag(&name,t))).copied().unwrap_or("");
+ let words=["air OR swish OR wind OR whoosh OR 风声 OR 气流","",
+ "scrape OR friction OR rattle OR rustle OR 摩擦 OR 抖动",
+ "tail OR passby OR flutter OR trail OR 尾音 OR 掠过",
+ "crack OR snap OR click OR clash OR 断裂 OR 碎裂",
+ "thud OR boom OR heavy OR stomp OR 重击 OR 低沉",
+ "impact OR hit OR slam OR strike OR punch OR crash OR 撞击 OR 打击 OR 碰撞",
+ "resonance OR ring OR debris OR decay OR 余音 OR 共振"];
+ let mut selected=Vec::new();
+ let used=ids.to_vec();
+ // Keep a small set of complete combinations, including a skip for shared files.
+ struct Choice{lane:i32,a:Option<Arc<Audio>>,p:PathBuf,id:i64,label:String,sig:[f64;5],score:f64}
+ let mut options:Vec<Choice>=Vec::new();
+ let mut beam=vec![(0.0f64,Vec::<usize>::new())];
+ let body=ids[1];
+ let mut stmt=conn.prepare("SELECT f.id,f.file_path,f.duration FROM
+  (SELECT rowid AS rid FROM audio_search WHERE audio_search MATCH ?1 LIMIT 720) a
+  CROSS JOIN audio_files f ON f.id=a.rid WHERE f.missing=0 AND f.duration BETWEEN 0.025 AND 3.0
+  AND f.id NOT IN (?2,?3) AND lower(substr(f.file_path,-4))='.wav' LIMIT 120")
+  .map_err(|_|"音效库暂无可用的搜索索引")?;
+ let started=Instant::now();
+ let count=roles.len();
+ for (index,j) in roles.into_iter().enumerate(){
+  // Reserve time for the last lanes even when an early category has many hits.
+  let lane_start=Instant::now();
+  let budget=(2400u128.saturating_sub(started.elapsed().as_millis())/(count-index) as u128).clamp(70,580);
+  if cancel.load(Ordering::Relaxed){return Err("已取消配层".into())}
+  let hits=words[j as usize];let last=ids[j as usize];
+  let mut queries=Vec::new();
+  if !family.is_empty(){
+   queries.push(format!("({}) AND ({hits})",family.split_whitespace().collect::<Vec<_>>().join(" OR ")));
+  }
+  if j>=4&&!family.is_empty()&&j!=6{
+   queries.push(format!("({}) AND ({})",family.split_whitespace().collect::<Vec<_>>().join(" OR "),words[6]));
+  }
+  queries.push(hits.to_string());
+  let mut tested=Vec::new();let start=options.len();
+  for q in queries{
+  if cancel.load(Ordering::Relaxed){return Err("已取消配层".into())}
+  if lane_start.elapsed().as_millis()>=budget{break}
+  let rows=stmt.query_map(rusqlite::params![q,body,last],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,f64>(2)?))).map_err(|e|e.to_string())?;
+  let mut list=rows.flatten().filter_map(|(id,path,d)|{
+   let p=PathBuf::from(path);
+   let label=p.file_stem()?.to_string_lossy().to_lowercase();
+   if used.contains(&id)||paths.contains(&p.to_string_lossy().to_lowercase())||!p.is_absolute()||["loop","ambience","循环"].iter().any(|x|label.contains(*x)){return None}
+   let same=family.split_whitespace().any(|t|material_tag(&label,t));
+   let conflict=j>=4 && !same && !family.is_empty() &&
+    groups.iter().any(|g|g.split_whitespace().any(|t|material_tag(&label,t)));
+   let hit=hits.split(" OR ").any(|t|label.contains(t));
+   let target=match j{0|3|7=>0.88,4=>0.14,_=>0.36};
+   let score=(if j>=4{92}else{40})*i32::from(same)-65*i32::from(conflict)+20*i32::from(hit)-((d-target).abs()*8.)as i32;
+   Some((score,id,p))
+  }).collect::<Vec<_>>();
+  list.sort_by_key(|v|std::cmp::Reverse(v.0));
+
+  // Sample across matching packs, keeping the strongest half of the shortlist.
+  if j>=4 && list.len()>20 {
+   let floor=list[19].0-6;
+   let n=list.iter().take_while(|x|x.0>=floor).count();
+   for k in 0..10 {list.swap(10+k,10+k*(n-11)/9);}
+  }
+  for (prior,id,p) in list{
+   if tested.len()>=20{break}
+   if tested.contains(&id){continue}
+   tested.push(id);
+   if cancel.load(Ordering::Relaxed){return Err("已取消配层".into())}
+  if lane_start.elapsed().as_millis()>=budget{break}
+   // A retained candidate may compete for several roles. Share its decoded
+   // audio and fingerprint, but always score the transient for this role.
+   let (audio,sig)=if let Some(prev)=options[..start].iter().find(|o|o.id==id && o.p==p){
+    (prev.a.as_ref().unwrap().clone(),prev.sig)
+   }else{
+    let Ok(meta)=std::fs::metadata(&p) else {continue};
+    if !meta.is_file() || meta.len()>8*1024*1024{continue}
+    let audio=Arc::new(Audio(unsafe{okw_read(wide(&p).as_ptr())}));
+    if audio.0==0{continue}
+    if cancel.load(Ordering::Relaxed){return Err("已取消配层".into())}
+    let mut sig=[0.;5];
+    if !unsafe{okw_timbre(audio.0,sig.as_mut_ptr())}{continue}
+    (audio,sig)
+   };
+   let evidence=unsafe{okw_contact_score(audio.0,j)};
+   if evidence<0.||!evidence.is_finite(){continue}
+   let affinity=if tone==[0.;5]{0.}else{contact_distance(&tone,&sig,j)};
+   let importance=match j{2|3|7=>0.85,4=>0.61,6=>0.78,0=>0.38,_=>0.30};
+   let score=evidence+0.002*f64::from(prior)-importance*affinity;
+   let label=p.to_string_lossy().to_lowercase();
+   options.push(Choice{lane:j,a:Some(audio),p,id,label,sig,score});
+  }
+  if options.len()>=start+4{break}
+ }
+ // Small packs often share a bass-heavy master. Use a bounded secondary
+ // score for relative brightness and concentration within the available pack.
+ if j>=4 && tone!=[0.;5] && options.len()-start>=4 {
+  let brightness=|v:&[f64;5]|0.30*v[2]+0.70*v[3];
+  let range=|f:fn(&[f64;5])->f64|options[start..].iter().map(|c|f(&c.sig))
+    .fold((f64::INFINITY,f64::NEG_INFINITY),|(lo,hi),x|(lo.min(x),hi.max(x)));
+  let (lo,hi)=range(brightness);
+  let (min_d,max_d)=range(|v|v[4]);
+  let target=((brightness(&tone)-0.08)/0.50).clamp(0.,1.);
+  let density=((tone[4]-0.17)/0.40).clamp(0.,1.);
+  let weight=match j{6=>0.22,4=>0.13,7=>0.09,_=>0.04};
+  for c in &mut options[start..] {
+   let delta=|x:f64,a:f64,b:f64,t:f64,floor:f64|
+    (x-a-(b-a)*t).abs()/(b-a).max(floor);
+   c.score-=weight*(delta(brightness(&c.sig),lo,hi,target,0.04)
+    +0.55*delta(c.sig[4],min_d,max_d,density,0.10));
+  }
+ }
+ options[start..].sort_by(|a,b|b.score.total_cmp(&a.score));
+ options.truncate((start+5).min(options.len()));
+ let mut next=Vec::new();
+ for (base,set) in &beam{
+  next.push((*base-2.,set.clone()));
+  for idx in start..options.len(){
+   let c=&options[idx];let mut score=base+c.score;
+   if set.iter().any(|&k|options[k].id==c.id||options[k].label==c.label){continue}
+   for &k in set{
+    let prev=&options[k];
+    let dist=material_distance(&prev.sig,&c.sig);
+    // Reject redundant spectra, but keep a common material across the contact and decay.
+    if (prev.lane<4)==(j<4){score-=0.10*(1.-dist/0.18).max(0.);}
+    if matches!((prev.lane,j),(6,7)|(6,4)|(2,3)){score-=0.08*dist;}
+   }
+   let mut combo=set.clone();combo.push(idx);next.push((score,combo));
+  }
+ }
+ next.sort_by(|a,b|b.0.total_cmp(&a.0));next.truncate(18);beam=next;
+ }
+ if cancel.load(Ordering::Relaxed){return Err("已取消匹配".into())}
+ for &idx in &beam[0].1{
+  let c=&mut options[idx];
+  if let Some(audio)=c.a.take(){selected.push((c.lane,audio,c.p.clone(),c.id));}
+ }
+ drop(options);
+ // The beam excludes duplicate IDs and paths, so each winner is now unique.
+ let selected=selected.into_iter().map(|(lane,a,p,id)|{
+  Arc::try_unwrap(a).map(|audio|(lane,audio,p,id)).map_err(|_|"配层素材重复".to_string())
+ }).collect::<Result<Vec<_>,String>>()?;
+ Ok(Done::Matched(selected,key))
+}
 impl Session{
+ fn cancel_layers(&mut self){
+  if let Some(flag)=self.matching.take(){
+   flag.store(true,Ordering::Relaxed);
+   self.pending=None;
+  }
+ }
+ fn match_layers(&mut self,c:&Arc<Controller>,ui:&AppWindow,manual:bool)->bool{
+  if self.pending.is_some()||self.wait.is_some()||c.remote_read_only()||!ui.get_who_visible(){return false}
+  let mut buf=[0u16;1024];
+  let key=unsafe{okw_layer_key(self.s,buf.as_mut_ptr())};
+  if key==0{return false}
+  let name=String::from_utf16_lossy(&buf[..buf.iter().position(|&x|x==0).unwrap_or(buf.len())]);
+  let db=c.provider().database_path().to_owned();
+  let mut ids=self.ids;
+  let mut paths=Vec::new();
+  for j in 0..8{
+   unsafe{okw_lane_path(self.s,j,buf.as_mut_ptr())}
+   let path=String::from_utf16_lossy(&buf[..buf.iter().position(|&x|x==0).unwrap_or(buf.len())]);
+   if !path.is_empty(){paths.push(path.to_lowercase());}
+   if j!=1&&unsafe{okw_linked(self.s,j)}{ids[j as usize]=ids[1];}
+  }
+  let roles:Vec<i32>=[6,4,5,7,0,2,3].into_iter().filter(|&j|unsafe{okw_candidate(self.s,j)}&&(manual||unsafe{okw_linked(self.s,j)})).collect();
+  if roles.is_empty(){return false}
+  self.stop();self.refresh=None;self.approved=false;self.export=None;
+  let(tx,rx)=mpsc::channel();
+  let flag=Arc::new(std::sync::atomic::AtomicBool::new(false));
+  self.matching=Some(flag.clone());self.pending=Some(rx);ui.set_who_running(true);
+  info(ui,format!("正在为 {} 个声部筛选独立 WAV…",roles.len()));
+  let mut tone=[0.;5];unsafe{okw_body_timbre(self.s,tone.as_mut_ptr());}
+  std::thread::spawn(move||{
+   let result=find_layers(tone,&db,&name,ids,roles,key,paths,flag);
+   let _=tx.send(result);
+  });
+  true
+ }
  fn draw(&mut self,ui:&AppWindow,op:i32,x:i32,y:i32)->i32{
  let mut ptr=std::ptr::null();let mut n=0;
  let result=unsafe{okw_draw(self.s,crate::dialogs::owner_handle(ui.window()),op,x,y,&mut ptr,&mut n)};
@@ -104,16 +326,40 @@ impl Session{
  if let Some(rx)=&self.pending{
  let done=match rx.try_recv(){Ok(res)=>res,Err(mpsc::TryRecvError::Empty)=>return,Err(_)=>Err("任务已停止".into())};
  self.pending=None;
+ let was_matching=self.matching.take().is_some();
  let automatic=std::mem::take(&mut self.following);
  match done{
+ Ok(Done::Matched(layers,key))=>{
+ if ui.get_who_visible()&&self.wait.is_none()&&unsafe{okw_layer_key(self.s,std::ptr::null_mut())}==key{
+  let count=layers.len();
+  for (j,a,path,id) in layers{
+   if unsafe{okw_candidate(self.s,j)}{
+    unsafe{okw_match(self.s,a.0,j,wide(&path).as_ptr())}
+    self.ids[j as usize]=id;
+   }
+  }
+  self.approved=false;self.export=None;
+  self.draw(ui,0,0,0);self.run(c,ui,7,0,0);
+  info(ui,format!("已匹配 {count} 层，其他声部保留原素材 · 正在试听"));return
+ }else{info(ui,"素材或分层已改变，已忽略本次匹配");}
+ }
  Ok(Done::Loaded(a,j,path,id))=>{
  if automatic {
  if self.wait.is_none() && ui.get_who_follow() && ui.get_who_visible() && c.selected.lock().unwrap().as_ref().map(|r|r.id)==Some(id) && !unsafe{okw_locked(self.s,1)}{
  unsafe{okw_follow(self.s,a.0,wide(&path).as_ptr(),(!self.started) as i32)};
- self.started=true;self.export=None;self.ids[1]=id;for j in [0,2,3]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=id;}}self.draw(ui,0,0,0);self.run(c,ui,7,0,0);return
+ self.started=true;self.export=None;self.ids[1]=id;for j in [0,2,3,4,5,6,7]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=id;}}self.draw(ui,0,0,0);if unsafe{okw_take_layers(self.s)}&&self.match_layers(c,ui,false){return}self.run(c,ui,7,0,0);return
  }
  }else if unsafe{okw_locked(self.s,j)}{info(ui,"此层已锁定");}else{
  unsafe{okw_put(self.s,a.0,j,wide(&path).as_ptr())};self.ids[j as usize]=id;
+ if j==1{
+  self.started=true;self.export=None;
+  for k in [0,2,3,4,5,6,7]{if unsafe{okw_linked(self.s,k)}{self.ids[k as usize]=id;}}
+  self.draw(ui,0,0,0);
+  if unsafe{okw_take_layers(self.s)}{
+   if !self.match_layers(c,ui,false){self.run(c,ui,7,0,0);}
+   return
+  }
+ }
  info(ui,format!("已加入 {} · 点「试听」 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
  Ok(Done::Printed(dir,n))=>{self.export=Some(dir);info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
  Ok(Done::Heard(tmp,pk,lufs,secs,job,volume,bins))=>{
@@ -126,6 +372,9 @@ impl Session{
  self.monitor=volume;self.approved=false;self.cache=Some(tmp);self.playing=Some((Instant::now(),secs,pk,job));
  info(ui,format!("当前合成 · {:.1} dB 监听 · {} · 可在 Whoosh 预设页开启调参自动试听",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
  else{info(ui,"播放失败，请检查 Windows 默认设备");}}
+ Err(msg) if was_matching && self.wait.is_none() && ui.get_who_visible()=>{
+  self.run(c,ui,7,0,0);info(ui,format!("配层未完成，保留当前声音 · {msg}"));return
+ }
  Err(msg)=>info(ui,msg)}
  self.draw(ui,0,0,0);
  }
@@ -153,6 +402,7 @@ impl Session{
  fn run(&mut self,c:&Arc<Controller>,ui:&AppWindow,op:i32,x:i32,y:i32){
  if self.s==0{self.s=unsafe{okw_new()};if self.s==0{info(ui,"初始化失败");return}}
  if matches!(op,0|7|8|10|14|16|17){self.refresh=None;}
+ if matches!(op,0|10|14)||matches!(op,16|17)&&ui.get_who_follow(){self.cancel_layers();}
  if op==10{self.wait=None;self.stop();ui.set_who_running(self.pending.is_some());ui.set_who_items(Default::default());return}
  if op==11{self.poll(c,ui);return}
  if matches!(op,0|16|17) && ui.get_who_follow(){
@@ -167,13 +417,23 @@ impl Session{
  if op==0 {ui.set_who_running(self.pending.is_some());}
  if req==9{
  self.approved=false;
- if self.wait.is_none(){self.refresh=Some(Instant::now());ui.set_who_running(true);}
+ if self.wait.is_none()&&self.matching.is_none(){self.refresh=Some(Instant::now());ui.set_who_running(true);}
  return}
  if req!=0{self.refresh=None;}
- cmd=match req{1=>7,2=>8,3=>14,4=>15,5=>{self.stop();for j in [0,2,3]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=self.ids[1];}}self.approved=false;info(ui,"已为可用层分配 Body 素材 · 保留独立 WAV 与锁定层");7},
- 7=>{self.stop();self.approved=false;7},8=>{info(ui,"请先解锁 Body 层");return},
+ if req==11{self.cancel_layers();ui.set_who_running(self.pending.is_some()||self.playing.is_some()||self.wait.is_some());info(ui,"已关闭自动配层，保留当前声音");return}
+ if req==12{self.ids=[0;8];}
+ if req==10||matches!(req,7|12)&&unsafe{okw_take_layers(self.s)}{
+  if req==10{unsafe{okw_take_layers(self.s)};}
+  self.cancel_layers();
+  if self.match_layers(c,ui,req==10){return}
+  if req==10{info(ui,"当前无可替换声部，或素材仍在加载");return}
+ }
+ if matches!(req,3|5|7|12){self.cancel_layers();}
+ cmd=match req{1=>7,2=>8,3=>14,4=>15,5=>{self.stop();for j in [0,2,3,4,5,6,7]{if unsafe{okw_linked(self.s,j)}{self.ids[j as usize]=self.ids[1];}}self.approved=false;info(ui,"已为可用层分配 Body 素材 · 保留独立 WAV 与锁定层");7},
+ 7|12=>{self.stop();self.approved=false;7},8=>{info(ui,"请先解锁 Body 层");return},
  6=>{info(ui,"请先选中一条 WAV 加载到 Body 层");return},_=>{if op==1||op==2{self.approved=false;}return}};
  }
+ if matches!(cmd,4|5|14){self.cancel_layers();}
  if cmd==14||cmd==7&&self.playing.is_some(){self.stop();self.draw(ui,0,0,0);info(ui,"已停止试听");return}
  if self.pending.is_some(){info(ui,"正在处理，请稍候");return}
  if matches!(cmd,9|12|13|15){
@@ -222,7 +482,7 @@ impl Session{
  }
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
- let session=std::cell::RefCell::new(Session{s:0,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
+ let session=std::cell::RefCell::new(Session{matching:None,s:0,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
  ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){if let Ok(mut s)=session.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
 }
 

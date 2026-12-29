@@ -1077,18 +1077,23 @@ pub(crate) fn render_list_waveform(
         let scaled = (32767.0 - f32::from(value.max(-32767))) / 65534.0 * (height - 1) as f32;
         (scaled.round() as u32).min(height - 1)
     };
+    // Expand each encoded column only once on HiDPI screens. A fractional
+    // pixel boundary can cover two columns, so keep the envelope union.
+    let mut last_column = None;
     for x in 0..width as usize {
         let first = x * columns / width as usize;
-        let last = ((x + 1) * columns)
-            .div_ceil(width as usize)
-            .clamp(first + 1, columns);
-        let (mut low, mut high) = (i16::MAX, i16::MIN);
+        let last = ((x + 1) * columns).div_ceil(width as usize).clamp(first + 1, columns);
+        let (mut low, mut high) = (height - 1, 0);
         for column in first..last {
-            let (a, b) = waveform.column(column).unwrap_or((0, 0));
-            low = low.min(a.min(b));
-            high = high.max(a.max(b));
+            let (_, top, bottom) = *last_column.get_or_insert_with(|| {
+                let (a,b) = waveform.column(column).unwrap_or((0,0));
+                (column, row(a.max(b)), row(a.min(b)))
+            });
+            low = low.min(top);
+            high = high.max(bottom);
+            if (x+1)*columns >= (column+1)*width as usize { last_column = None; }
         }
-        for y in row(high)..=row(low) {
+        for y in low..=high {
             pixels[y as usize * width as usize + x] = WAVE_COLOR;
         }
     }

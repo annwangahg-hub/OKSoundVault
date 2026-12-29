@@ -28,7 +28,7 @@ fn main() {
     println!("{}  {:?}  {:+.2} dB", r.text, r.hits, r.gain);
     assert_eq!(r.hits.len(), 1);
     assert!((r.first-0.49).abs()<0.001 && (r.last-4.53).abs()<0.001);
-    let fx = Fx { path: path.clone(), reverse: true, fade: true, db: r.gain, cuts:0 };
+    let fx = Fx { path: path.clone(), reverse: true, fade: true, db: r.gain, cuts:0, ..Default::default() };
     print_wav(fx, 0.5, 2., &out).unwrap();
     let v = std::fs::read(&out).unwrap();
     assert_eq!(v.len(), 44+72000*8);
@@ -76,6 +76,25 @@ fn main() {
     assert!((studio::curve(studio::cuts(),632.45)-12.).abs()<0.01);
     let layer=layers::Layer{fx:Fx{path:path.clone(),cuts:studio::cuts(),..Default::default()},start:0.,end:1.,gain:-6.,pitch:0.};
     let mut second=layer.clone();second.pitch=12.;second.fx.reverse=true;
+    let delayed=vec![(layer.clone(),13,String::new()),(second.clone(),60,String::new())];
+    let monitor=dir.join("preview");
+    let preview=layers::render_design(delayed.clone(),&monitor,Some(1.)).unwrap();
+    let pcm=std::fs::read(&preview).unwrap();
+    assert_eq!(std::fs::read_dir(&monitor).unwrap().count(),1);
+    let printed=dir.join("reference");
+    let full=std::fs::read(layers::render_design(delayed,&printed,None).unwrap()).unwrap();
+    assert_eq!(pcm.len()-44,(full.len()-44)/2);
+    for (a,b) in pcm[44..].chunks_exact(2).zip(full[44..].chunks_exact(4)){
+        let x=f32::from_le_bytes(b.try_into().unwrap());
+        assert_eq!(i16::from_le_bytes(a.try_into().unwrap()),(x.clamp(-1.,1.)*32767.).round() as i16);
+    }
+    std::fs::remove_file(preview).unwrap();
+    std::fs::remove_dir(monitor).unwrap();
+    for name in ["Layer-1.wav","Layer-2.wav","Mix.wav","Layers.rpp"]{
+        std::fs::remove_file(printed.join(name)).unwrap();
+    }
+    std::fs::remove_dir(printed).unwrap();
+    println!("PASS delayed preview and print");
     let folder=dir.join("mix");
     let mix=layers::render(vec![layer,second],&folder,None).unwrap();
     assert_eq!(mix.metadata().unwrap().len(),44+48000*8);
