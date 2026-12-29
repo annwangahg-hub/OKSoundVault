@@ -3,6 +3,7 @@ use std::{path::{PathBuf,Path},os::windows::ffi::OsStrExt,sync::mpsc::{self,Rece
 #[repr(C)]
 struct Item {x:f32,y:f32,w:f32,h:f32,color:u32,style:i32,align:i32,text:[u16;160]}
 unsafe extern "C"{
+ fn okw_quick(s:usize,preview:i32,pitch:i32,pan:i32,speed:i32,impact:i32,size:i32,offset:i32,mask:u32)->usize;
  fn okw_take_layers(s:usize)->bool;
  fn okw_lane_path(s:usize,j:i32,path:*mut u16);
  fn okw_timbre(a:usize,out:*mut f64)->bool;
@@ -36,6 +37,7 @@ struct Snapshot(usize);
 impl Drop for Snapshot{fn drop(&mut self){unsafe{okw_dropjob(self.0)}}}
 impl Snapshot{fn render(mut self,p:&Path)->i32{unsafe{okw_render(std::mem::take(&mut self.0),wide(p).as_ptr())}}}
 enum Done{
+ Quick(Audio,PathBuf,i64,u64,QuickParts),
  Loaded(Audio,i32,PathBuf,i64),
  Matched(Vec<(i32,Audio,PathBuf,i64)>,u64),
  Printed(PathBuf,i32),
@@ -43,8 +45,9 @@ enum Done{
 }
 type CancelLayers=Arc<std::sync::atomic::AtomicBool>;
 struct Session{
+ quick_mask:u32,impact_dir:Option<PathBuf>,
  matching:Option<CancelLayers>,
- s:usize,pending:Option<Receiver<Result<Done,String>>>,cache:Option<tempfile::TempDir>,playing:Option<(Instant,f32,f32,u64)>,
+ s:usize,discard:bool,pending:Option<Receiver<Result<Done,String>>>,cache:Option<tempfile::TempDir>,playing:Option<(Instant,f32,f32,u64)>,
  export:Option<PathBuf>,ids:[i64;8],monitor:f32,approved:bool,wait:Option<Instant>,following:bool,started:bool,refresh:Option<Instant>,
 }
 impl Drop for Session{fn drop(&mut self){if self.s!=0{unsafe{okw_free(self.s)}}}}
@@ -123,6 +126,83 @@ fn contact_distance(tone:&[f64;5],sig:&[f64;5],lane:i32)->f64{
  };
  (0..5).map(|k|w[k]*(tone[k]-sig[k]).powi(2)).sum::<f64>().sqrt()
 }
+type QuickParts=Vec<(i32,Audio,PathBuf)>;
+fn quick_wav(path:&Path)->bool{
+ path.extension().is_some_and(|e|e.eq_ignore_ascii_case("wav")||e.eq_ignore_ascii_case("bwf"))
+}
+// Bound directory I/O and avoid following junctions into other libraries.
+fn impact_files(root:&Path,random:usize)->Result<Vec<PathBuf>,String>{
+ let mut dirs=vec![root.to_owned()];
+ let mut files=Vec::new();
+ let mut budget=8192usize;
+ while let Some(dir)=dirs.pop(){
+  if budget==0{break}
+  let Ok(entries)=std::fs::read_dir(&dir) else {continue};
+  let mut children=Vec::new();
+  for entry in entries.take(budget){
+   budget-=1;
+   let Ok(e)=entry else{continue};
+   let Ok(ty)=e.file_type() else{continue};
+   if ty.is_dir(){
+    use std::os::windows::fs::MetadataExt;
+    if e.metadata().is_ok_and(|m|m.file_attributes()&0x400==0){children.push(e.path())}
+   }else if ty.is_file()&&quick_wav(&e.path()){files.push(e.path())}
+  }
+  if !children.is_empty(){let k=random%children.len();children.rotate_left(k);}
+  dirs.extend(children);
+ }
+ if files.is_empty(){return Err("指定的 Impact 库未找到 WAV，请更换目录或停用".into())}
+ Ok(files)
+}
+fn quick_parts(body:&Audio,origin:&Path,mut pool:Vec<PathBuf>,folder:Option<&Path>,random:usize)->Result<QuickParts,String>{
+ let mut sig=[0.;5];unsafe{okw_timbre(body.0,sig.as_mut_ptr());}
+ let mut candidates=Vec::new();
+ let mut seen=std::collections::HashSet::new();
+ seen.insert(origin.to_string_lossy().to_lowercase());
+ let mut bytes=0;
+ for external in [true,false]{
+  let mut paths=if external{
+   let Some(dir)=folder else{continue};
+   impact_files(dir,random)?
+  }else{std::mem::take(&mut pool)};
+  if paths.is_empty(){continue}
+  let n=paths.len();paths.rotate_left(random%n);
+  let mut count=0;
+  for path in paths.into_iter().take(48){
+   if count>=(if external{10}else{14}){break}
+   if !quick_wav(&path)||!seen.insert(path.to_string_lossy().to_lowercase()){continue}
+   let Ok(meta)=std::fs::metadata(&path) else{continue};
+   if !meta.is_file()||meta.len()>16*1024*1024||bytes+meta.len()>80*1024*1024{continue}
+   let audio=Audio(unsafe{okw_read(wide(&path).as_ptr())});
+   let mut tone=[0.;5];
+   if audio.0==0||!unsafe{okw_timbre(audio.0,tone.as_mut_ptr())}{continue}
+   bytes+=meta.len();count+=1;
+   candidates.push((external,path,audio,tone));
+  }
+ }
+ let mut parts=Vec::new();
+ for j in [6,0,5,2,4,3,7]{
+  let mut best=None;let mut score=-1e9;
+  for (index,(external,path,audio,tone)) in candidates.iter().enumerate(){
+   if *external!=(folder.is_some()&&j>=4){continue}
+   let quality=unsafe{okw_contact_score(audio.0,j)};
+   if !quality.is_finite()||quality<0.05{continue}
+   let label=path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+   let words=match j{0=>"air wind whoosh 风",2=>"noise cloth scrape 摩擦",3=>"tail reverb rumble 尾",4=>"snap crack click 碎",5=>"sub boom low 重",6=>"punch slam hit impact 撞击",_=>"ring resonance tail 余震"};
+   let bonus=if words.split_whitespace().any(|w|material_tag(&label,w)){0.22}else{0.};
+   let distance=if j>=4{contact_distance(&sig,tone,j)}else{material_distance(&sig,tone)};
+   let merit=quality+bonus-0.28*distance;
+   if merit>score{score=merit;best=Some(index);}
+  }
+  if let Some(index)=best{
+   let (_,p,a,_)=candidates.swap_remove(index);
+   parts.push((j,a,p));
+  }
+ }
+ if folder.is_some()&&!parts.iter().any(|(j,_,_)|*j>=4){return Err("未找到可用撞击，请选较短的 PCM WAV 或停用独立库".into())}
+ Ok(parts)
+}
+
 fn find_layers(tone:[f64;5],db:&Path,name:&str,ids:[i64;8],roles:Vec<i32>,key:u64,paths:Vec<String>,cancel:CancelLayers)->Result<Done,String>{
  let conn=rusqlite::Connection::open_with_flags(db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     .map_err(|_|"无法打开本地索引")?;
@@ -311,6 +391,7 @@ impl Session{
   true
  }
  fn draw(&mut self,ui:&AppWindow,op:i32,x:i32,y:i32)->i32{
+ if ui.get_who_simple(){return 0}
  let mut ptr=std::ptr::null();let mut n=0;
  let result=unsafe{okw_draw(self.s,crate::dialogs::owner_handle(ui.window()),op,x,y,&mut ptr,&mut n)};
  if !ptr.is_null() && n>0 {
@@ -328,7 +409,28 @@ impl Session{
  self.pending=None;
  let was_matching=self.matching.take().is_some();
  let automatic=std::mem::take(&mut self.following);
+ if std::mem::take(&mut self.discard){
+  ui.set_who_running(self.refresh.is_some());
+  if let Ok(Done::Printed(dir,n))=done{info(ui,format!("上次导出 {n} 组 · {}",dir.display()));}else{info(ui,"就绪，请重新生成");}
+  return
+ }
  match done{
+ Ok(Done::Quick(audio,path,id,generation,parts))=>{
+  if !ui.get_who_visible()||!ui.get_who_simple()||generation!=c.search_generation.load(Ordering::Acquire){
+   info(ui,"筛选条件已改变，请重新生成");return
+  }
+  unsafe{okw_put(self.s,audio.0,1,wide(&path).as_ptr())}
+  let hits=parts.iter().filter(|p|p.0>=4).count();
+  ui.set_pass_layers(format!("运动素材 {}   ·   独立撞击 {}",1+parts.len()-hits,hits).into());
+  self.quick_mask=0;
+  for (j,a,p) in parts{
+   unsafe{okw_put(self.s,a.0,j,wide(&p).as_ptr())}
+   self.quick_mask|=1u32<<j;
+  }
+  self.ids[1]=id;self.started=true;self.export=None;self.refresh=None;
+  ui.set_pass_source(path.file_name().unwrap_or_default().to_string_lossy().to_string().into());
+  self.run(c,ui,7,0,0);return
+ }
  Ok(Done::Matched(layers,key))=>{
  if ui.get_who_visible()&&self.wait.is_none()&&unsafe{okw_layer_key(self.s,std::ptr::null_mut())}==key{
   let count=layers.len();
@@ -361,7 +463,7 @@ impl Session{
   }
  }
  info(ui,format!("已加入 {} · 点「试听」 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
- Ok(Done::Printed(dir,n))=>{self.export=Some(dir);info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
+ Ok(Done::Printed(dir,n))=>{if self.refresh.is_none(){self.export=Some(dir);}info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
  Ok(Done::Heard(tmp,pk,lufs,secs,job,volume,bins))=>{
  if self.refresh.is_some(){info(ui,"参数已更新，正在准备新的试听…");}
  else if MIX_JOB.load(Ordering::SeqCst)!=job||(ui.get_volume()-volume).abs()>0.001{info(ui,"素材或音量已改变，请重新试听");}
@@ -403,8 +505,92 @@ impl Session{
  if self.s==0{self.s=unsafe{okw_new()};if self.s==0{info(ui,"初始化失败");return}}
  if matches!(op,0|7|8|10|14|16|17){self.refresh=None;}
  if matches!(op,0|10|14)||matches!(op,16|17)&&ui.get_who_follow(){self.cancel_layers();}
+ if op==10&&ui.get_who_simple(){self.discard=self.pending.is_some();}
  if op==10{self.wait=None;self.stop();ui.set_who_running(self.pending.is_some());ui.set_who_items(Default::default());return}
  if op==11{self.poll(c,ui);return}
+ if ui.get_who_simple(){
+  if op==0{ui.set_who_running(self.pending.is_some());info(ui,"智能生成自动组合素材 · 落点以最近点为零 · 松开推子自动试听");return}
+  if op==23{
+   self.approved=false;self.export=None;
+   if self.started{self.stop();self.refresh=Some(Instant::now());ui.set_who_running(true);}
+   return
+  }
+  if matches!(op,24|25){
+   if self.pending.is_some(){info(ui,"请等待本次生成结束");return}
+   if op==24{
+    match crate::dialogs::choose_folder(true,crate::dialogs::owner_handle(ui.window())){
+     Ok(Some(path))=>{ui.set_impact_folder(path.to_string_lossy().to_string().into());self.impact_dir=Some(path);}
+     Ok(None)=>return,Err(msg)=>{info(ui,msg);return}
+    }
+   }else{self.impact_dir=None;ui.set_impact_folder("".into());}
+   info(ui,"取材范围已更新，下次生成生效");return
+  }
+  if matches!(op,20|21|22){
+   let folder=self.impact_dir.clone();
+   let op=if op==22{21}else{op};
+   if c.remote_read_only(){info(ui,"请先切换到本地音效库");return}
+   if self.pending.is_some(){info(ui,"正在生成，请稍候");return}
+   if op==21 && ui.get_ai_batch_searching(){info(ui,"请等筛选完成后再生成");return}
+   let generation=c.search_generation.load(Ordering::Acquire);
+   let picked=if op==20{
+    let state=c.slice.lock().unwrap();
+    let Some(s)=state.source.as_ref().filter(|s|!s.remote&&ui.get_waveform_ready())else{info(ui,"请选中音效并等待波形载入");return};
+    if c.selected.lock().unwrap().as_ref().map(|f|f.id)!=Some(s.file.id){info(ui,"波形切换中");return}
+    let (a,b)=state.selection.as_ref().filter(|k|k.source.file.id==s.file.id).map(|k|(k.range.start_seconds(),k.range.end_seconds())).unwrap_or((0.,s.file.duration));
+    Some((PathBuf::from(&s.file.file_path),s.file.id,a,b.min(a+30.)))
+   }else{None};
+   let mut req=c.request.lock().unwrap().clone();
+   if op==21&&!c.result_pages.lock().unwrap().matches_current_request(&req){info(ui,"正在更新筛选结果，请稍候");return}
+   let provider=c.provider();
+   let previous=self.ids[1];
+   let checked=c.multi_selection.lock().unwrap().clone();
+   let use_checked=checked.len()>1;
+   let visible_only=use_checked||ui.get_timbre_visible()||ui.get_ai_batch_searching()||c.window_coverage.lock().unwrap().is_none();
+   let visible=if picked.is_none(){
+    c.records.lock().unwrap().iter().filter(|f|!use_checked||checked.contains(&f.id)).cloned().collect::<Vec<_>>()
+   }else{Vec::new()};
+   if picked.is_none()&&visible.is_empty(){info(ui,"当前筛选结果为空");return}
+   self.stop();self.refresh=None;self.approved=false;self.export=None;
+   let(tx,rx)=mpsc::channel();self.pending=Some(rx);ui.set_who_running(true);
+   info(ui,if op==20{"正在生成选中片段…"}else if use_checked{"正在从多选素材中生成…"}else{"正在从筛选结果中生成…"});
+   std::thread::spawn(move||{
+    let result=(||->Result<Done,String>{
+     let mut pool=Vec::new();
+     let random=uuid::Uuid::new_v4().as_u128();
+     let (path,id,a,b)=if let Some(p)=picked{p}else{
+      let mut rows=visible;
+      if !visible_only{
+       req.cursor=None;req.page=None;req.offset=0;req.limit=64;req.filters.wav_only=true;
+       let page=provider.search(&req).map_err(|e|e.to_string())?;
+       if page.total_count_exact{
+        let count=page.total_count as usize;
+        if count>req.limit{
+         req.offset=(random as usize%count)/req.limit*req.limit;
+         rows=provider.search(&req).map_err(|e|e.to_string())?.results;
+        }else{rows=page.results;}
+       }
+      }
+      rows.retain(|f|!f.missing&&f.duration>0.&&Path::new(&f.file_path).extension().is_some_and(|e|e.eq_ignore_ascii_case("wav")||e.eq_ignore_ascii_case("bwf")));
+      pool=rows.iter().map(|f|PathBuf::from(&f.file_path)).collect();
+      if rows.len()>1{rows.retain(|f|f.id!=previous);}
+      if rows.is_empty(){return Err("抽取范围内没有可用 WAV，请筛选 WAV 或使用选中生成".into())}
+      let f=&rows[(random>>64) as usize%rows.len()];
+      (PathBuf::from(&f.file_path),f.id,0.,f.duration.min(30.))
+     };
+     if b<=a{return Err("片段为空".into())}
+     let fx=Fx{path:path.clone(),track:2,..Default::default()};
+     match source(fx,a,b,1,id)?{Done::Loaded(audio,_,p,id)=>{
+      let parts=quick_parts(&audio,&path,pool,folder.as_deref(),random as usize)?;
+      let _=p;
+      Ok(Done::Quick(audio,path,id,generation,parts))
+     },_=>unreachable!()}
+    })();
+    let _=tx.send(result);
+   });
+   return
+  }
+  if matches!(op,7|8)&&!self.started{info(ui,"请先用选中音效或筛选结果生成");return}
+ }
  if matches!(op,0|16|17) && ui.get_who_follow(){
  self.stop();self.approved=false;self.wait=Some(Instant::now());ui.set_who_running(true);
  if op==0{self.draw(ui,0,0,0);}
@@ -471,7 +657,7 @@ impl Session{
  self.following=cmd==18;self.approved=false;info(ui,"正在准备所选片段…");
  std::thread::spawn(move||{let _=tx.send(source(fx,a,b,j,id));});
  }else if cmd==7||cmd==8{
- let preview=cmd==7;let job=Snapshot(unsafe{okw_snapshot(self.s,preview as i32)});
+ let preview=cmd==7;let job=Snapshot(unsafe{if ui.get_who_simple(){okw_quick(self.s,preview as i32,ui.get_pass_pitch(),ui.get_pass_pan(),ui.get_pass_speed(),ui.get_pass_impact(),ui.get_pass_size(),ui.get_pass_offset(),self.quick_mask)}else{okw_snapshot(self.s,preview as i32)}});
  if job.0==0{info(ui,"请启用至少一层，并检查 WAV / Grain 层是否已加载");return}
  if preview{self.stop();c.command(AudioCommand::Pause);}
  let ticket=MIX_JOB.load(Ordering::SeqCst);let gain=ui.get_volume().clamp(0.,1.);
@@ -482,7 +668,8 @@ impl Session{
  }
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
- let session=std::cell::RefCell::new(Session{matching:None,s:0,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
- ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){if let Ok(mut s)=session.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
+ let make_session=||std::cell::RefCell::new(Session{quick_mask:0,impact_dir:None,matching:None,s:0,discard:false,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
+ let session=make_session();let simple=make_session();
+ ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){let current=if ui.get_who_simple(){&simple}else{&session};if let Ok(mut s)=current.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
 }
 

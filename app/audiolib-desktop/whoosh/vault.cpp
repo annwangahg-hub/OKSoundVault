@@ -155,7 +155,7 @@ struct Studio {
  for(int j=0;j<8;j++){auto a=readwav(b.path[j]);if(*b.path[j]&&!a)missing++;setAudio(j,a,b.path[j]);put(adv(j,CURRENT),b.p[adv(j,CURRENT)]);}
  for(int j:{0,2,3,4,5,6,7})if(media[1]&&wcscmp(bank.path[j],bank.path[1])==0)media[j]=media[1];
  notice=missing?L"Missing WAV files. Select the marked layer and reload.":L"Session restored";return true;}
- void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={},whoosh_print::Guide reference={},unsigned matchedMask=0,bool mixOnly=false){
+ void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={},whoosh_print::Guide reference={},unsigned matchedMask=0,bool mixOnly=false,double balance=0.,double impactAmount=-1.){
  try{
  bool ok=true;
  const bool accents=whoosh_print::accentsEnabled(v);
@@ -206,7 +206,7 @@ struct Studio {
   for(int j=0;j<8;j++)if(!tracks[j].empty())tracks[j][n]=stems[j];
  }
  whoosh_print::Accents extra;
- if(ok)whoosh_print::finish(tracks,pv,accents?&extra:nullptr,reference,sources[1].get(),&sources,matchedMask);
+ if(ok)whoosh_print::finish(tracks,pv,accents?&extra:nullptr,reference,sources[1].get(),&sources,matchedMask,balance,impactAmount);
  if(accents&&!mixOnly)for(int k=0;k<(multi?7:3)&&ok;k++){
   if(!printExtra(k))continue;
   Writer layer;string nm=names[k];
@@ -694,7 +694,7 @@ void Studio::draw(HDC h,int mx,int my,bool click){
 
 }
 
-struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;whoosh_print::Guide guide;unsigned matchedMask=0;bool mixOnly=false;};
+struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;whoosh_print::Guide guide;unsigned matchedMask=0;bool mixOnly=false;double balance=0.,impactAmount=-1.;};
 extern "C" {
 Studio* okw_new(){try{return new Studio;}catch(...){return nullptr;}}
 void okw_free(Studio*s){delete s;}
@@ -797,8 +797,44 @@ Job* okw_snapshot(Studio*s,int preview){
  for(int k=0;k<8;k++)if(s->matched[k]&&s->pool[k].empty()&&!v[at(k,LOCK)])a->matchedMask|=1u<<k;
  a->mixOnly=preview!=0;if(!preview)noise(s->seed);return a;
  }catch(...){return nullptr;}}
+// Build an isolated automatic pass from just the chosen material.
+// Never consult the advanced sample pools or global layer matcher.
+Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int size=55,int offset=0,unsigned mask=0){
+ try{
+  if(!s||!s->media[1])return nullptr;
+  Studio u;u.autoLayers=false;
+  okw_put(&u,&s->media[1],1,s->bank.path[1]);
+  u.powerPass();
+  u.put(TIME,1200);u.put(SPEEDP,clamp(speed,50,200));
+  u.put(SYNCBEAT,0);u.put(SYNCFRAME,0);
+  double amount=clamp(impact,0,100)*.01;
+  u.put(MASS,clamp(size,0,100));
+  u.put(IMPACTSHIFT,100.*clamp(offset,-150,150)/lengthMs(u.snap()));
+  u.put(DUCK,amount*(4.+8.*amount));u.put(RECOVER,42.+114.*amount);
+  u.put(BALANCE,amount==0?50:25.+44.*amount);
+  u.put(WEIGHT,30.+43.*amount);u.put(SHARP,34.+31.*amount);
+  u.put(DEPTH,64);u.put(INERTIA,12.+size*.17);
+  u.put(FIRST,3);u.put(BLEND,1);u.put(CYCLES,1.);
+  u.put(at(1,SWEEP),-3.-size*.047);
+  for(int j:{0,2,3,4,5,6,7}){
+   if((mask&(1u<<j))&&s->media[j]){
+    u.setAudio(j,s->media[j],s->bank.path[j]);u.matched[j]=true;
+   }else if(mask&(j<4?0xdu:0xf0u))u.put(at(j,MUTE),1);
+  }
+  for(int j=0;j<8;j++){
+   u.put(at(j,KEY),clamp(u.par[at(j,KEY)]+clamp(pitch,-12,12),-24.,24.));
+   if(j>=4){
+    if(impact<=0)u.put(at(j,MUTE),1);
+    if(impact>0)u.put(at(j,VOL),u.par[at(j,VOL)]+14.*log10(clamp(impact,1,100)/50.)+(j==6?2.:j==5?-1.:0.));
+   }
+  }
+  auto job=okw_snapshot(&u,preview);
+  if(job){job->impactAmount=amount;job->balance=clamp(pan,-100,100)*.01;job->count=1;}
+  return job;
+ }catch(...){return nullptr;}
+}
 int okw_render(Job*j,const wchar_t*path){
- unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks,j->guide,j->matchedMask,j->mixOnly);return temp.progress==100?j->count:0;}catch(...){return 0;}}
+ unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks,j->guide,j->matchedMask,j->mixOnly,j->balance,j->impactAmount);return temp.progress==100?j->count:0;}catch(...){return 0;}}
 void okw_dropjob(Job*j){delete j;}
 void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
  for(int j:{0,2,3,4,5,6,7})if(j<4&&!s->assigned[j]&&!s->par[LAYERED]&&s->media[1]&&s->media[j]==s->media[1]&&!s->par[at(j,LOCK)])s->setAudio(j,*a,p);

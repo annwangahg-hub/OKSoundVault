@@ -2,6 +2,20 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## v1.0.35 · Windows x64
+
+- OKWhoosh 新增简洁面板，可从选中音效、当前筛选结果或多选素材生成，支持指定独立 Impact 文件夹。
+- 可直接调节 Pitch、Pan、Speed、Size、撞击落点和 Impact 强度，保留高级面板、WAV 分轨和 REAPER 工程导出。
+- 收起后重新打开时避免重复启动生成任务，防止过期结果覆盖当前试听。
+- 手动安装请先退出旧版，完整解压到新目录后运行 OKSoundVault.exe。
+
+## v1.0.34 · Windows x64
+
+- 优化大库搜索结果分页和中文关键词扩展，减少列表波形重复绘制。
+- 最近查看的本地波形最多复用 4 条，历史峰值缓存预算为 24 MiB。快速切换时更早取消过期任务。
+- 优化 OKLayer 和 OKWhoosh 渲染。Impact 根据输入材质和频谱分别选择瞬态、主撞击、重量与共鸣，多个声部可复用已解码的候选。
+- Windows 用户可在软件内检查更新。手动安装时先退出旧版，将 ZIP 完整解压到单独目录，运行 OKSoundVault.exe。
+
 ## v1.0.33 · OKWhoosh 四轨与参考匹配
 
 - 在「进阶 → 材质」选择「重型掠过 · Clean」，可根据素材调整连续采样、颗粒长度与叠层数量，优化过点力度、高频瞬态和尾音。

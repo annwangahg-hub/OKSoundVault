@@ -610,7 +610,7 @@ Contact probeContact(const Sample&w,int lo,int hi,bool rev,int role){
  if(best.score<(role==6?.19:.075))best.score=-1;
  return best;
 }
-void renderLane(Track&dst,const Sample&w,const Params&v,int j,bool follow,double hardness=0.,double sustain=0.){
+void renderLane(Track&dst,const Sample&w,const Params&v,int j,bool follow,double hardness=0.,double sustain=0.,double impulse=-1.){
  int size=int(w.v.size()),n=int(dst.size());
  if(size<16||w.hz<1||n<16)return;
  auto g=v.data()+grain(follow?1:j,0),l=v.data()+at(j,0);
@@ -666,13 +666,26 @@ void renderLane(Track&dst,const Sample&w,const Params&v,int j,bool follow,double
  double lead=j>=4&&!follow?.0035:j==3?.018:j>=4?.0018:j==0?.14:.085;
  if(!whole)tail*=exp2(sustain*(j==7?1.2:j==4?.18:.68)-hardness*(j==5?.32:.44));
  if(whole){tail=n/48000.;lead=.005;}
+ if(impulse>=0&&j>=4&&!whole)tail*=.72+impulse*(j==4?.36:j==7?.98:.72);
  int start=max(0,center-int(lead*3*48000)),end=min(n,center+int(tail*5*48000));
  Track x(end-start);
  for(int i=start;i<end;i++){
   double t=(i-center)/48000.,side=0;
   double pos=anchor+(i-center)*step;
   if(j==3&&follow)pos=anchor+abs(i-center)*step*.79;
-  double mid=sampleAt(w,rev?hi-1-pos:lo+pos,step,lo,hi,&side);
+  double rate=step;
+  if(impulse>=0&&j<4){
+   // Integrate a smooth pitch bend around the closest point so the
+   // sample anchor stays fixed as the curve changes.
+   double tauMs=j==0?.067:j==2?.112:.185;
+   double bend=(j==0?.245:j==2?.115:.17)*v[DOP]*.01;
+   double u=t/tauMs;
+   double direction=(j==3&&follow&&t<0)?-1.:1.;
+   double baseRate=step*(j==3&&follow?.79:1.);
+   pos=anchor+direction*baseRate*48000.*(t-bend*tauMs*log(cosh(u)));
+   rate=baseRate*(1.-bend*tanh(u));
+  }
+  double mid=sampleAt(w,rev?hi-1-pos:lo+pos,rate,lo,hi,&side);
   if(v[CENTERED])side=0;
   double fade=sat(min({pos+1,hi-lo-pos,step*i,step*(n-1-i)})/(step*(j>=4?16.:115.)));
   double env=t<0?exp(-.5*t*t/(lead*lead)):(whole?exp(-max(0.,t-.042)/(.065+.0021*l[REL])):exp(-t/tail));
@@ -1328,10 +1341,10 @@ struct ImpactColour {
   double body=sat((t-.008)/.034);
   double bloom=sat((t-.018)/.105);
   double db=0.;
-  if(j==4)db=metal*4.+stone*1.6+wood*2.-cloth*16.-wind*10.-shimmer*4.;
+  if(j==4)db=metal*.55+stone*1.6+wood*2.-cloth*16.-wind*10.-shimmer*4.;
   if(j==5)db=stone*2.6+wind*(3.-5.*start)-wood*(2.+5.*bloom)-metal*3.-cloth*10.-shimmer*3.;
-  if(j==6)db=wood*(1.-11.*bloom)+stone*(2.-3.*bloom)-cloth*(11.+9.*start)-wind*(5.+7.*start)-shimmer*4.-metal;
-  if(j==7)db=metal*(4.+8.*body)+shimmer*(4.+10.*bloom)-wood*6.-stone*3.-wind*3.-cloth*10.;
+  if(j==6)db=wood*(1.-11.*bloom)+stone*(2.-3.*bloom)-cloth*(11.+9.*start)-wind*(5.+7.*start)-shimmer*4.+1.8*metal;
+  if(j==7)db=metal*(1.+2.*body)+shimmer*(4.+10.*bloom)-wood*6.-stone*3.-wind*3.-cloth*10.;
   return db;
  }
 };
@@ -1734,10 +1747,427 @@ void broadPass(array<Track*,8>&lane,const Params&v,int center){
  }
 
 }
-void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sources,unsigned matchedMask=0){
+// Reconstruct a continuous pressure and air field from this lane's
+// spectrum. Independent phases avoid repeating the recorded attack.
+// Spread only the upper part of the recorded crack. Four incommensurate
+// allpasses break up discrete repeats without changing the dry onset.
+void tameRinging(Track& x,int hit,double depth){
+ constexpr int N=4096;
+ int n=int(x.size()),start=max(0,hit-384);
+ if(depth<=0.||start+N>n)return;
+ vector<Bin> spec(N);
+ for(int k=0;k<N;k++){
+  auto f=x[start+k];
+  spec[k]=Bin(f.l,f.r)*(.5-.5*cos(tau*k/N));
+ }
+ pass_detail::fft(spec,false);
+ auto energy=[&](int i){return norm(spec[i])+norm(spec[N-i]);};
+ vector<pair<double,int>> peaks;
+ for(int k=70;k<720;k++){
+  double p=energy(k);
+  if(p<1.e-12||p<energy(k-1)||p<=energy(k+1))continue;
+  double nearby=0.;
+  for(int i=4;i<=16;i++)nearby+=energy(k-i)+energy(k+i);
+  if(p>nearby*.32)peaks.emplace_back(p,k);
+ }
+ sort(peaks.rbegin(),peaks.rend());
+ vector<int> used;
+ for(auto peak:peaks){
+  int k=peak.second;
+  if(any_of(used.begin(),used.end(),[&](int i){return abs(i-k)<max(6,k/10);}))continue;
+  double theta=tau*k/N,alpha=sin(theta)/16.,c=2.*cos(theta);
+  Frame u{},v{};
+  for(int i=start;i<min(n,hit+14400);i++){
+   double t=(i-hit)/48.;
+   double wet=.73*depth*sat((t-3.)/14.)*sat((300.-t)/70.);
+   auto reduce=[&](double& sample,double& a,double& b){
+    double state=(sample+c*a-(1.-alpha)*b)/(1.+alpha);
+    sample-=wet*alpha*(state-b);b=a;a=state;
+   };
+   reduce(x[i].l,u.l,v.l);reduce(x[i].r,u.r,v.r);
+  }
+  used.push_back(k);if(used.size()==3)break;
+ }
+}
+void contactScatter(Track& x,int hit,double amount,double metal){
+ int a=max(0,hit-2880),b=min(int(x.size()),hit+20640);
+ if(b-a<4096||amount<=0.)return;
+ Track wet(x.begin()+a,x.begin()+b);
+ auto low=bandBase(wet,2400.),top=bandBase(wet,12500.);
+ double energy=0.,total=0.;
+ for(int k=0;k<b-a;k++){
+  double t=(a+k-hit)/48.;
+  double w=sat((t+60.)/12.)*sat((72.-t)/32.);
+  auto& f=wet[k];
+  total+=w*w*(f.l*f.l+f.r*f.r);
+  f={w*(top[k].l-low[k].l),w*(top[k].r-low[k].r)};
+  energy+=f.l*f.l+f.r*f.r;
+ }
+ if(energy<1.e-12)return;
+ for(int d:{239,379,601,947,1279,1543}){
+  Track ring(d);
+  for(int k=0;k<b-a;k++){
+   auto& f=wet[k];auto& z=ring[k%d];
+   Frame out{z.l-.69*f.l,z.r-.69*f.r};
+   z={f.l+.69*out.l,f.r+.69*out.r};
+   f=out;
+  }
+ }
+ double level=amount*clamp(.94*sqrt(total/energy),1.15,3.2);
+ for(int k=0;k<b-a;k++){
+  double t=(a+k-hit)/48.;
+  double gate=sat((t-6.)/42.);
+  double gain=level*exp(-max(0.,t-75.+46.*metal)/(112.-67.*metal))*gate*gate*(3.-2.*gate)*sat((b-a-1-k)/1920.);
+  x[a+k].l+=gain*wet[k].l;x[a+k].r+=gain*wet[k].r;
+ }
+}
+// Derive the field from the selected region, including when Body is muted.
+// Only descriptors are shared, never the dry samples.
+struct PassSignature {
+ unsigned seed=2166136261u;
+ double attack=.5,brightness=.5,ring=.5,base=82.,duration=1.;
+ void scan(const Sample& w,int lo,int hi,double mass,double speed){
+  if(hi-lo<128||w.hz<8000)return;
+  int hop=max(1,(hi-lo)/32000),anchor=lo;
+  double peak=0,total=0,flux=0,last=0;
+  for(int i=lo;i<hi;i+=hop){
+   double e=w.energyAt(i);
+   if(e>peak){peak=e;anchor=i;}
+   total+=e;flux+=abs(e-last);last=e;
+  }
+  if(total<1.e-12)return;
+  attack=sat(.17*log(peak*(hi-lo)/(hop*total))+.16*flux/total);
+  int n=min(hi-lo,min(4096,w.hz/12));
+  int start=clamp(anchor-n/3,lo,hi-n);
+  vector<Bin> spec(4096);
+  double early=0,late=0;
+  for(int i=0;i<n;i++){
+   int k=start+i;
+   spec[i]=Bin(w.v[k],w.side.empty()?0.:w.side[k])*(.5-.5*cos(tau*i/n));
+   if(i%19==0)seed=(seed^unsigned(65535.*sat(w.energyAt(k)/peak)))*16777619u;
+   if(anchor+i<hi)(i<n/3?early:late)+=w.energyAt(anchor+i);
+  }
+  ring=sat(late/(early+late+1.e-18));
+  pass_detail::fft(spec,false);
+  double sum=0,centroid=0,low=0,root=0;
+  for(int k=1;k<2048;k++){
+   double hz=k*w.hz/4096.;
+   double e=norm(spec[k])+norm(spec[4096-k]);
+   sum+=e;centroid+=e*hz;
+   if(hz>=42.&&hz<680.){low+=e;root+=e*hz;}
+  }
+  brightness=sat(log1p(centroid/(sum+1.e-18)/300.)/3.);
+  double f=low>sum*.0001?root/low:105.+220.*brightness;
+  base=clamp(49.+.094*f+16.*attack-13.*ring,54.,116.);
+  duration=clamp((.78+.45*ring+.32*mass-.13*attack)/sqrt(clamp(speed,.5,2.)),.66,1.48);
+ }
+};
+// Diffuse above the bass in the side channel only. Bound side energy
+// against the local mid envelope without changing the mono sum.
+void passSpace(Track& x,int hit,double width,double amount,const PassSignature& src){
+ if(!width||amount<=0)return;
+ int a=max(0,hit-15360),b=min(int(x.size()),hit+28800);
+ if(b-a<1024)return;
+ vector<double> delay(149+src.seed%137);
+ double lp=0,me=0,se=0;
+ for(int i=a;i<b;i++){
+  double t=(i-hit)/48.,mid=.5*(x[i].l+x[i].r),side=.5*(x[i].l-x[i].r);
+  lp+=.024*(mid-lp);
+  double in=mid-lp;
+  auto& tap=delay[(i-a)%delay.size()];
+  double diffuse=tap-.61*in;tap=in+.61*diffuse;
+  double bloom=sat((t-8.)/105.)*exp(-max(0.,t-173.)/(168.*src.duration));
+  double spread=.24*exp(-pow((t+119.)/95.,2))+.64*bloom;
+  double wet=amount*sat(min(i-a,b-i-1)/1440.);
+  double candidate=side*(1.+abs(width)*(spread-.22*exp(-pow(t/27.,2))))+width*spread*diffuse;
+  me+=.001*(mid*mid-me);se+=.001*(candidate*candidate-se);
+  double delta=wet*(candidate*min(1.,sqrt((me+1.e-14)/(se+1.e-14)))-side);
+  x[i].l+=delta;x[i].r-=delta;
+ }
+}
+void passField(Track& x,int hit,int j,double drive,double mass,double width,double dop,
+               double speed,double distance,const PassSignature& src){
+ // Effective size from mass at constant density. Keep the pressure
+ // bounded even on a fast pass with a very small closest approach.
+ double radius=cbrt(.08+.92*sat(mass));
+ double velocity=clamp(speed,.25,3.);
+ double proximity=2.4/(.75+max(.2,distance));
+ double pressure=tanh(.82*velocity*velocity*proximity*radius);
+ double span=clamp((.48+.77*radius)/sqrt(velocity),.59,1.65);
+ double recovery=span*(78.+72.*radius)*sqrt(src.duration);
+ double returnRate=1.-exp(-tau*(j==0?3100.-1250.*radius:172.)/48000.);
+ double returnMid=0.,returnSide=0.;
+ int n=int(x.size());
+ int a=max(0,hit-27840),b=min(n,hit+33600),len=b-a;
+ if(len<4096||drive<=0)return;
+ constexpr int N=2048;
+ vector<Bin> frame(N);
+ vector<double> power(N/2+1);
+ double peak=0;
+ for(int start=a;start+N<=b;start+=N/2){
+  double e=0;
+  for(int k=0;k<N;k++){
+   auto f=x[start+k];
+   frame[k]=Bin(f.l,f.r)*(.5-.5*cos(tau*k/N));
+   e+=norm(frame[k]);
+  }
+  peak=max(peak,e);
+  pass_detail::fft(frame,false);
+  for(int k=1;k<N/2;k++)power[k]+=norm(frame[k])+norm(frame[N-k]);
+ }
+ if(peak<1.e-12)return;
+ double ref=sqrt(peak/(.75*N));
+ int size=1;while(size<len)size*=2;
+ vector<Bin> bed(size);
+ unsigned seed=src.seed^(0x354ac141u+unsigned(j)*127u);
+ auto phase=[&](){seed=1664525u*seed+1013904223u;return polar(1.,tau*double(seed)/4294967296.);};
+ // Use a broad spectral envelope, preserving material while suppressing whistles.
+ double sum=0;
+ for(int k=1;k<size/2;k++){
+  double hz=48000.*k/size;
+  if((j==5&&hz>310)||(j==0&&(hz<520||hz>15200))||(j==7&&(hz<130||hz>3900)))continue;
+  double pos=double(k)*N/size;
+  int bin=int(pos),r=max(2,bin/6);
+  double p=0;
+  for(int h=max(1,bin-r);h<=min(N/2-1,bin+r);h++)p+=power[h];
+  double level=pow(p/(2*r+1),.28);
+  auto bell=[&](double freq,double spread){double y=log(hz/freq)/spread;return exp(-.5*y*y);};
+  level*=j==5?bell(.52*(154.-96.*radius)+.48*src.base,.39+.16*src.ring):j==0?bell(3860.-1130.*radius+2050.*src.brightness,.68):bell(510.,.71);
+  auto mid=phase()*level,side=phase()*(level*width*(j==5?.63:1.10));
+  bed[k]=mid+Bin(0.,1.)*side;bed[size-k]=conj(mid)+Bin(0.,1.)*conj(side);
+  sum+=level*level;
+ }
+ if(sum<1.e-15)return;
+ pass_detail::fft(bed,true);
+ double normGain=ref*drive*size/sqrt(.5*sum);
+ // Follow the actual air lane with a slow, bounded stereo envelope.
+ vector<double> drift;
+ if(j==0){
+  drift.resize(len);
+  for(int k=0;k<len;k++){
+   auto f=x[a+k];drift[k]=.5*(f.l*f.l+f.r*f.r);
+  }
+  drift=smooth(drift,1584);
+ }
+ double lpMid=0,lpSide=0;
+ for(int k=0;k<len;k++){
+  double t=(a+k-hit)/48.;
+  double fade=sat(min(k,len-1-k)/2160.);
+
+  double release=src.duration*(j==5?1.07:j==0?.83+.29*src.ring:.95);
+  double shock=sat((t+7.)/(25.-11.*src.attack))*exp(-max(0.,t-44.)/((103.+90.*mass)*release));
+  double travel=t/(span*(j==0?.82+.25*src.ring:1.05));
+  double front=exp(-.5*pow((travel+86.)/175.,2));
+  double air=exp(-.5*pow((travel+55.)/123.,2));
+  double envelope=j==5?.50*front+.91*shock+.48*exp(-.5*pow((t+21.)/48.,2)):
+                  j==0?.61*air+.24*shock:.23*shock;
+  // Continuous Doppler bend with fixed endpoints, strongest in the air band.
+  double u=double(k)/(len-1);
+  double warp=dop*(j==0?.12:j==5?.052:.034)*len*4.*u*(1.-u);
+  double pos=clamp(k+warp,0.,double(len-1));
+  int l=int(pos);
+  double q=pos-l;
+  auto v0=bed[max(0,l-1)],v1=bed[l],v2=bed[min(l+1,len-1)],v3=bed[min(l+2,len-1)];
+  auto sample=v1+.5*q*(v2-v0+q*(2.*v0-5.*v1+4.*v2-v3+q*(3.*(v1-v2)+v3-v0)));
+  double mid=.5*sample.real(),side=.5*sample.imag();
+  if(j==0){
+   double motion=sat(sqrt(drift[k])/ref);
+   double approach=exp(-.5*pow((t+36.)/(t<-36.?142.:69.),2));
+   double eddy=sin(t*(.023+.024*src.attack)+double(src.seed%97))*
+               sin(t*(.057+.027*src.brightness)+double(src.seed%41));
+   double cutoff=1900.+approach*(3250.+2400.*motion+1300.*src.brightness+950.*eddy);
+   envelope*=1.+.19*eddy;
+   double alpha=1.-exp(-tau*cutoff/48000.);
+   lpMid+=alpha*(mid-lpMid);lpSide+=alpha*(side-lpSide);
+   mid=lpMid;side=lpSide*1.15;
+   envelope*=(.87+.46*motion)*(.89+.30*approach);
+  }
+  double pan=width*tanh(t/115.)*(j==5?.17:.50);
+  double g=fade*normGain*envelope;
+  if(j==5)g*=.88+1.23*exp(-.5*pow((t-8.)/52.,2));
+  if(j==0)g*=.95+.60*exp(-.5*pow((t+98.)/77.,2));
+  if(j==0||j==5){
+   // Peak compression ahead of the strike, leaving room for Crack/Punch.
+   double push=exp(-.5*pow((travel+58.)/(travel<-58.?94.:32.),2));
+   if(j==5){
+    double arrival=sat((t+42.)/42.);
+    arrival*=arrival*(3.-2.*arrival);
+    g*=.52+.48*arrival+pressure*(.25*push+.20*arrival);
+   }else g*=.82+.28*pressure+pressure*push*.49;
+   // A separate section of the same stochastic field drives a darker,
+   // outward-moving release. No replay of the attack or dry signal.
+   // Gradually lower the pressure field after contact, preserving phase.
+   double elapsed=max(0.,t);
+   double read=k-(j==5?(.32+.14*mass)*48.*(elapsed-38.*(1.-exp(-elapsed/38.))):0.);
+   read=clamp(read,0.,double(len-1));
+   int idx=int(read);
+   auto lowered=bed[idx]+(read-idx)*(bed[min(idx+1,len-1)]-bed[idx]);
+   double blend=j==5?exp(-.5*pow((t-59.)/39.,2)):0.;
+   auto wake=bed[k]+blend*(2.25*lowered-.72*bed[k]);
+   returnMid+=returnRate*(.5*wake.real()-returnMid);
+   returnSide+=returnRate*(.5*wake.imag()-returnSide);
+   double u=max(0.,t-12.)/recovery;
+   double flow=u*u*exp(2.*(1.-u))*fade*normGain*pressure*radius;
+   double back=width*tanh(u)*(j==0?.42:.12);
+   double tail=flow*(j==0?.85:1.78);
+   x[a+k].l+=tail*(returnMid*(1.+back)+returnSide);
+   x[a+k].r+=tail*(returnMid*(1.-back)-returnSide);
+  }
+  x[a+k].l+=g*(mid*(1.-pan)+side);
+  x[a+k].r+=g*(mid*(1.+pan)-side);
+ }
+}
+// A single bank of damped modes keeps ringing through the handoff from
+// moving air to contact. Only the active, automatically routed lanes excite it.
+// Keep the leading edge but damp the pitched, sustained part of a hard
+// contact. Use one envelope for both channels to preserve the stereo image.
+void dampContact(Track& x,int hit,int j,double amount){
+ int a=max(0,hit-960),b=min(int(x.size()),hit+28800);
+ if(amount<=0||b-a<960)return;
+ Track part(x.begin()+a,x.begin()+b);
+ auto bass=bandBase(part,180.),upper=bandBase(part,3900.);
+ vector<double> band(part.size());
+ for(int k=0;k<int(part.size());k++){
+  auto l=upper[k].l-bass[k].l,r=upper[k].r-bass[k].r;
+  band[k]=l*l+r*r;
+ }
+ auto env=smooth(band,720);
+ double peak=*max_element(env.begin(),env.end());
+ if(peak<1.e-12)return;
+ for(int i=a;i<b;i++){
+  int k=i-a;
+  double ms=(i-hit)/48.,ring=sat((ms-21.)/109.);
+  double density=sqrt(env[k]/peak);
+  double wet=amount*sat(min(k,b-i-1)/720.)*sat((ms+3.)/12.);
+  double cut=wet*min(.92,(j==7?.84:.64)*ring+.21*density);
+  double tail=wet*ring*(j==7?.54:.22);
+  auto reduce=[&](double f,double lo,double hi){
+   return f-cut*(hi-lo)-tail*(.55*lo+f-hi);
+  };
+  x[i]={reduce(x[i].l,bass[k].l,upper[k].l),reduce(x[i].r,bass[k].r,upper[k].r)};
+ }
+}
+void sharedContact(array<Track*,8>& lanes,const Params& v,const array<Audio,8>& sources,
+                   unsigned mask,int center,double width,double force,const ContactModes& material){
+ int n=int(lanes[1]->size());
+ if(!v[ADAPT]||v[SOLO]||force<=0||n<4096||!sources[1])return;
+ int motion=-1,contact=-1;
+ auto eligible=[&](int j){
+  return audible(v,j)&&!v[at(j,LOCK)]&&sources[j]&&int(lanes[j]->size())==n&&
+   (sources[j]==sources[1]||(mask&(1u<<j)))&&peakOf(*lanes[j])>1.e-6;
+ };
+ for(int j:{0,2,3,1})if(eligible(j)){motion=j;break;}
+ for(int j:{6,4,5})if(eligible(j)){contact=j;break;}
+ if(motion<0||contact<0)return;
+ int hit=center+int(n*(v[at(contact,POS)]-50+v[IMPACTSHIFT])*.01);
+ if(hit<960||hit>=n-960||abs(hit-center)>7200)return;
+ auto& air=*lanes[motion];auto& hitTrack=*lanes[contact];
+ int start=max(0,hit-17280),end=min(n,hit+20160);
+ double pa=0,pc=0;
+ for(int i=start;i<end;i++){
+  pa=max({pa,abs(air[i].l),abs(air[i].r)});
+  pc=max({pc,abs(hitTrack[i].l),abs(hitTrack[i].r)});
+ }
+ if(min(pa,pc)<1.e-6)return;
+ struct Pole{double angle,radius,gain;Bin left{},right{};};
+ vector<Pole> bank;
+ auto add=[&](double hz,double w){
+  double r=exp(-tau*max(18.,hz*.105)/48000.);
+  bank.push_back({tau*hz/48000.,r,w*sqrt(1.-r*r)});
+ };
+ add(190.,.36);add(520.,.38);add(1550.,.35);
+ for(auto m:material.modes)add(m.hz,.66*m.strength);
+ Track response(end-start);
+ double dop=sat(v[DOP]*.01),prevL=0,prevR=0;
+ for(int i=start;i<end;i++){
+  double t=(i-hit)/48.,u=sat((t+26.)/98.);
+  u=u*u*(3.-2.*u);
+  double bend=1.-dop*.29*tanh((t+5.)/69.);
+  double flow=(1.-u)*exp(-.5*pow((t+60.)/125.,2));
+  double strike=sat((t+3.)/10.)*exp(-max(0.,t-19.)/78.);
+  auto excite=[&](double a,double c,double& z){
+   double input=flow*a/pa+.85*strike*c/pc;
+   z+=.022*(input-z);return input-z;
+  };
+  double l=excite(air[i].l,hitTrack[i].l,prevL),r=excite(air[i].r,hitTrack[i].r,prevR);
+  Frame f{};
+  for(auto& p:bank){
+   auto rot=polar(p.radius,p.angle*bend);
+   p.left=p.left*rot+l;p.right=p.right*rot+r;
+   f.l+=p.gain*p.left.real();f.r+=p.gain*p.right.real();
+  }
+  double pan=.38*width*tanh(t/90.);
+  response[i-start]={f.l*(1.-pan),f.r*(1.+pan)};
+ }
+ // Carry the contact spectrum upstream on the same pressure wave.
+ // Randomize phases to avoid a reversed copy of the impact.
+ constexpr int fftSize=4096;
+ vector<Bin> impact(fftSize),wind(fftSize);
+ for(int k=0;k<fftSize;k++){
+  int i=hit-384+k;if(i<0||i>=n)continue;
+  auto f=hitTrack[i];impact[k]=Bin(f.l,f.r)*sat(k/384.)*sat((fftSize-1-k)/960.);
+ }
+ pass_detail::fft(impact,false);
+ vector<double> shape(fftSize/2+1);
+ for(int k=1;k<fftSize/2;k++){
+  for(int h=max(1,k-9);h<=min(fftSize/2-1,k+9);h++)
+   shape[k]+=norm(impact[h])+norm(impact[fftSize-h]);
+  double hz=k*48000./fftSize;
+  // Carry broad features of the selected material through the airborne
+  // transition. No dry audio or narrow pitched oscillators are mixed in.
+  double imprint=0.;
+  for(auto m:material.modes){
+   double d=log(hz/m.hz)/.24;
+   imprint=max(imprint,m.strength*exp(-.5*d*d));
+  }
+  shape[k]=(1.+.78*imprint)*pow(shape[k],.40)*sat((hz-55.)/115.)*sat((10500.-hz)/4300.);
+ }
+ Track bridge(end-start);unsigned seed=93817;
+ auto randomPhase=[&](){seed=seed*1664525u+1013904223u;return polar(1.,tau*double(seed)/4294967296.);};
+ for(int offset=-fftSize/2;offset<end-start;offset+=fftSize/2){
+  double t=(start+offset+fftSize/2-hit)/48.;
+  double pitch=1.-.33*dop*tanh(t/115.);
+  for(int k=1;k<fftSize/2;k++){
+   double bin=min(fftSize*.5,k/pitch);
+   int m=int(bin);
+   double mag=shape[m]+(bin-m)*(shape[min(m+1,fftSize/2)]-shape[m]);
+   auto mid=randomPhase()*mag,side=Bin(0.,.65*width)*randomPhase()*mag;
+   wind[k]=mid+side;wind[fftSize-k]=conj(mid-side);
+  }
+  wind[0]=wind[fftSize/2]=0.;
+  pass_detail::fft(wind,true);
+  for(int k=max(0,-offset);k<min(fftSize,end-start-offset);k++){
+   double w=sin(tau*.5*k/fftSize);
+   auto& f=bridge[offset+k];f.l+=w*wind[k].real();f.r+=w*wind[k].imag();
+  }
+ }
+ double amount=force*min(.55*pc,1.95*pa)/max(1.e-10,peakOf(bridge));
+ double peak=peakOf(response);if(peak<1.e-8)return;
+ double gain=.64*force*min(sqrt(pa*pc),2.*min(pa,pc))/peak;
+ for(int i=start;i<end;i++){
+  double t=(i-hit)/48.,u=sat(t/44.);
+  u=u*u*(3.-2.*u);
+  auto f=response[i-start];scale(f,gain*sat(min(i-start,end-i-1)/1440.));
+  double transfer=exp(-.5*pow((t+32.)/(t<-32.?122.:138.),2))*sat(min(i-start,end-i-1)/1440.);
+  // Duck the diffuse field just ahead of contact, then release gradually.
+  double pulse=1.-.62*exp(-pow((t-2.)/(t<2.?15.:27.),2));
+  f.l+=amount*bridge[i-start].l*transfer*pulse;
+  f.r+=amount*bridge[i-start].r*transfer*pulse;
+  scale(air[i],1.-.12*transfer*force);
+  air[i].l+=(1.-u)*f.l;air[i].r+=(1.-u)*f.r;
+  hitTrack[i].l+=u*f.l;hitTrack[i].r+=u*f.r;
+ }
+}
+void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sources,unsigned matchedMask=0,double impulse=-1.){
  int n=int(body.size()),center=int(n*v[PASSAT]*.01);
  array<Track*,8> lane{};lane[1]=&body;
  ContactModes modes;ImpactColour colour;
+ PassSignature signature;
+ if(sources[1]&&v[ADAPT]&&!v[SOLO]){
+  const auto& w=*sources[1];auto g=v.data()+grain(1,0);
+  int size=int(w.v.size()),lo=clamp(int(g[SCANSTART]*.01*size),0,size);
+  signature.scan(w,lo,clamp(int(g[SCANEND]*.01*size),lo,size),v[MASS]*.01,v[SPEEDP]*.01);
+ }
  double hardness=0,sustain=0;
  if(matchedMask&&sources[1]&&v[ADAPT]&&!v[SOLO]){
   const auto&w=*sources[1];auto g=v.data()+grain(1,0);
@@ -1770,7 +2200,7 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
   auto& x=*lane[j];
   if(j!=1&&sources[j]){
    bool autoLane=(matchedMask&(1u<<j))&&!v[at(j,LOCK)];
-   renderLane(x,*sources[j],v,j,sources[j]==sources[1],autoLane?hardness:0.,autoLane?sustain:0.);
+   renderLane(x,*sources[j],v,j,sources[j]==sources[1],autoLane?hardness:0.,autoLane?sustain:0.,impulse);
   }
   if(j<4&&!pure)scatter(x,j,v);
   if(j<4&&j!=1&&!v[at(j,LOCK)])turbulentField(x,v,j);
@@ -1972,15 +2402,25 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
   double pre=firstHit<n?exp(-pow((i-firstHit)/(i<firstHit?690.:420.),2)):0.;
   if(couple){double d=i-strike;pre+=force*(exp(-pow(d/(d<0?265.:420.),2))-pre);}
   double duck=pow(10.,-v[DUCK]*max(1.12*pre,sat(env*2.2))/20.)*min(1.,2-v[BALANCE]*.02);
+  // Timbre handoff: texture -> body -> air -> wake. Normalize the
+  // active channels only, preserving level with a sparse source pool.
+  auto motionGain=[&](int j){
+   double base=v[BLEND]&&mixer.active>1?mixer.mixGain[j]:1.;
+   if(impulse<0||mixer.active<=1)return base;
+   constexpr double turn[]={-.035,-.122,-.245,.125};
+   constexpr double span[]={.108,.209,.162,.196};
+   double dt=double(i-center)/n;
+   return (.48+.52*base)*(.36+.91*exp(-.5*pow((dt-turn[j])/span[j],2)));
+  };
   double blendSum=0;
   for(int j=0;j<4;j++)if(audible(v,j)){
-   double w=v[BLEND]&&mixer.active>1?mixer.mixGain[j]:1.;
+   double w=motionGain(j);
    blendSum+=w*w;
   }
   double norm=v[NORMALMIX]&&blendSum>1e-9?sqrt(mixer.active/blendSum):1.;
   for(int j=0;j<4;j++)if(audible(v,j)){
    auto&f=(*lane[j])[i];
-   double w=v[BLEND]&&mixer.active>1?mixer.mixGain[j]:1.;
+   double w=motionGain(j);
    if(j!=1){
     Point q=trajectory(j,t);
     double radius=nearFor(j),range=distanceFor(j,q),proximityRatio=radius/range;
@@ -2251,10 +2691,144 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
   }
  }
  maskBands(lane,v,n);
+ // Strengthen the moving pressure wave before limiting. Derive it only
+ // from audible auto layers; muted Body must never leak into the mix.
+ if(v[ADAPT]&&!v[SOLO]&&force>0&&n>=4096&&firstHit<n){
+  for(int j=0;j<8;j++){
+   if(!audible(v,j)||v[at(j,LOCK)]||!sources[j]||
+      (sources[j]!=sources[1]&&!(matchedMask&(1u<<j))))continue;
+   auto& x=*lane[j];if(int(x.size())!=n)continue;
+   int hit=j<4?center:clamp(center+int(n*(v[at(j,POS)]-50+v[IMPACTSHIFT])*.01),0,n-1);
+   int a=max(0,hit-12480),b=min(n,hit+17280);
+   Track part(x.begin()+a,x.begin()+b);
+   auto bass=bandBase(part,165.),sub=bandBase(part,32.),edge=bandBase(part,3200.);
+   for(int i=a;i<b;i++){
+    int k=i-a;double t=(i-hit)/48.;
+    double amt=force*sat(min(k,b-i-1)/720.);
+    double swell=j<4?1.55*exp(-pow((t+74.)/87.,2))+.45*exp(-pow((t-119.)/74.,2)):0.;
+    double thump=(j==5?2.0:j==6?1.4:j<4?1.4:.35)*(.7+.6*mass)*exp(-pow((t-12.)/148.,2));
+    double air=(j==4?.66:j==5?0.:.45)*exp(-pow(t/118.,2));
+    auto shape=[&](double y,double l,double z,double e){
+     return y*(1.+amt*swell)+amt*air*(y-e)+amt*thump*(l-z)*(1.+swell*.7);
+    };
+    x[i]={shape(x[i].l,bass[k].l,sub[k].l,edge[k].l),shape(x[i].r,bass[k].r,sub[k].r,edge[k].r)};
+   }
+   // Let the recording bloom briefly, then release its direct sound into
+   // the moving wake. Do not truncate manually authored full hits.
+   if((j==6||j==7)&&(!v[WHOLEHIT]||(matchedMask&(1u<<j)))){
+    // Full-band automatic hits retain the complete recording but diffuse
+    // the tail through the same release. Explicit files bypass this block.
+    double depth=v[WHOLEHIT]?.82:1.;
+    for(int i=hit;i<n;i++){
+     double ms=(i-hit)/48.;
+     double release=sat((ms-(j==7?28.:16.))/((j==7?134.:94.)*signature.duration));
+     release=release*release*(3.-2.*release);
+     scale(x[i],1.-depth*force*release*(j==7?.84:.66));
+    }
+   }
+   if((j==6||j==7)&&(!v[WHOLEHIT]||(matchedMask&(1u<<j))))
+    dampContact(x,hit,j,force*sat(.34+1.22*colour.metal+.56*colour.shimmer));
+   if(j==0||j==5||j==7)passField(x,hit,j,force,mass,width,sat(v[DOP]*.01),v[SPEEDP]*.01,nearM,signature);
+   // Make space on the approach. Synchronize with the earliest active
+   // contact without advancing either of the authored attack tracks.
+   if(j<4 && ((audible(v,4)&&peakOf(*lane[4])>1.e-6)||(audible(v,6)&&peakOf(*lane[6])>1.e-6))){
+    for(int i=max(0,firstHit-3504);i<min(n,firstHit+2544);++i){
+     double ms=(i-firstHit)/48.;
+     scale(x[i],1.-force*(.49*exp(-pow((ms+19.)/20.,2))+.21*exp(-pow((ms-4.)/14.,2))));
+    }
+   }
+   if((j==4||j==7)&&(!v[WHOLEHIT]||(matchedMask&(1u<<j)))){
+    double metal=sat(colour.metal);
+    tameRinging(x,hit,sat(force*metal));
+    if(j==4)contactScatter(x,hit,force*(.78-.49*metal),metal);
+   }
+   if(j==4||j==6){
+    // Detect the recorded edge and add a parallel, rounded mid-band attack.
+    int lo=max(a,hit-480),hi=min(b,hit+1680);
+    double top=0;
+    for(int i=lo;i<hi;i++)top=max({top,abs(x[i].l),abs(x[i].r)});
+    if(top<1.e-7)continue;
+    int onset=lo;
+    while(onset<hi&&max(abs(x[onset].l),abs(x[onset].r))<.18*top)++onset;
+    auto mid=bandBase(part,j==4?6100.:2900.);
+    for(int i=max(a,onset-384);i<min(b,onset+3600);i++){
+     double t=(i-onset)/48.;
+     double punch=force*sat(min(i-a,b-i-1)/192.)*sat((t+8.)/8.)*
+      exp(-pow((t-4.)/(j==4?10.:23.),2));
+     // Follow the detected onset on each lane. Let the midrange of
+     // Punch crest after Crack without moving the underlying recording.
+     double accent=force*sat((t+6.)/6.)*sat((75.-t)/15.)*
+       exp(-pow((t-(j==4?3.:15.))/(j==4?7.:21.),2));
+     int k=i-a;
+     auto add=[&](double y,double m,double l){
+      return y+accent*(j==4?.16*(y-l):(.32+.32*colour.metal)*(m-l)+.13*l)+punch*(.11*y+(j==4?.29:.48)*top*tanh(3.6*(m-l)/top));
+     };
+     x[i]={add(x[i].l,mid[k].l,bass[k].l),add(x[i].r,mid[k].r,bass[k].r)};
+    }
+   }
+  }
+ }
+
+ if(firstHit<n)sharedContact(lane,v,sources,matchedMask,center,width,force,modes);
+ // Shape the settled part of each automated contact after the handoff.
+ // Broad zero-phase differences preserve the stereo onset and leave
+ // the ringing suppression and airborne layers independent.
+ if(firstHit<n&&v[ADAPT]&&!v[SOLO]&&force>0&&n>=4096){
+  for(int j:{5,6,7}){
+   bool matched=(matchedMask&(1u<<j))!=0;
+   if(!audible(v,j)||v[at(j,LOCK)]||!sources[j]||
+      (!matched&&(sources[j]!=sources[1]||v[WHOLEHIT])))continue;
+   auto& x=*lane[j];if(int(x.size())!=n)continue;
+   int hit=center+int(n*(v[at(j,POS)]-50+v[IMPACTSHIFT])*.01);
+   if(hit<0||hit>=n)continue;
+   int start=max(0,hit-2880),end=min(n,hit+12960);
+   Track part(x.begin()+start,x.begin()+end);
+   auto sub=bandBase(part,34.),low=bandBase(part,95.);
+   auto core=bandBase(part,205.),warm=bandBase(part,650.);
+   for(int i=start;i<end;i++){
+    int k=i-start;
+    double t=(i-hit)/48.;
+    double wet=force*sat(min(k,end-i-1)/1200.)*sat((t+12.)/26.);
+    double weight=.21*exp(-pow((t-73.)/84.,2));
+    double punch=.32*exp(-pow((t-48.)/64.,2));
+    double body=(.29+.39*colour.metal)*exp(-pow((t-76.)/70.,2));
+    auto fill=[&](double a,double b,double c,double d){
+     return wet*(weight*(b-a)+punch*(c-b)+body*(d-c));
+    };
+    x[i].l+=fill(sub[k].l,low[k].l,core[k].l,warm[k].l);
+    x[i].r+=fill(sub[k].r,low[k].r,core[k].r,warm[k].r);
+   }
+  }
+ }
+ if(firstHit<n&&v[ADAPT]&&!v[SOLO]&&force>0){
+  for(int j:{0,2,3,4,5,6,7}){
+   if(!audible(v,j)||v[at(j,LOCK)]||!sources[j]||int(lane[j]->size())!=n)continue;
+   if(!(matchedMask&(1u<<j))&&(sources[j]!=sources[1]||(j>=4&&v[WHOLEHIT])))continue;
+   int hit=j<4?firstHit:center+int(n*(v[at(j,POS)]-50+v[IMPACTSHIFT])*.01);
+   passSpace(*lane[j],hit,width,force*(j==5?.46:1.),signature);
+  }
+ }
+ if(impulse>=0&&firstHit<n){
+  // Expand only the late impact sides. Keep the dry centre and sub onset.
+  for(int j=4;j<8;j++)if(audible(v,j)){
+   int hit=center+int(n*(v[at(j,POS)]-50+v[IMPACTSHIFT])*.01);
+   double decay=115.+210.*impulse+65.*mass;
+   auto& x=*lane[j];
+   for(int i=max(0,hit-480);i<n;i++){
+    double ms=(i-hit)/48.;
+    double attack=exp(-pow((ms-(j==6?10.:4.))/(j==4?9.:25.),2));
+    double release=sat(ms/87.)*exp(-max(0.,ms-118.)/decay);
+    double gain=1.+(impulse-.5)*((j==6?1.16:.52)*attack+(j==5?.98:.63)*release);
+    auto& f=x[i];scale(f,gain);
+    double side=(f.l-f.r)*.5*abs(width)*release*(j==5?.06:.35);
+    f.l+=side;f.r-=side;
+   }
+  }
+ }
  if(v[ADAPT]&&!v[SOLO]&&!audible(v,4)&&!audible(v,5)&&!audible(v,6)&&!audible(v,7))
   broadPass(lane,v,center);
 }
-void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide guide={},const Sample*src=nullptr,const array<Audio,8>*sources=nullptr,unsigned matchedMask=0){
+void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide guide={},const Sample*src=nullptr,const array<Audio,8>*sources=nullptr,unsigned matchedMask=0,double balance=0.,double impulse=-1.){
  auto&mix=tracks[8];
  double gain=1.,ceiling=min(.87,pow(10.,v[CEILING]/20.));
  for(int j=0;j<8;j++){
@@ -2271,7 +2845,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
   if(j==1&&extra&&accentsEnabled(v)){
    passWidth(stem,v);
    if(guide)matchMotion(stem,*guide,v[CENTERED]!=0,sat((100.-v[CHARACTER])*.02));
-   if(layered(v)&&sources){double level=pow(10.,v[at(1,VOL)]/20.);for(auto&f:stem)scale(f,level);independent(stem,*extra,v,*sources,matchedMask);}
+   if(layered(v)&&sources){double level=pow(10.,v[at(1,VOL)]/20.);for(auto&f:stem)scale(f,level);independent(stem,*extra,v,*sources,matchedMask,impulse);}
    else makeAccents(stem,*extra,v[PASSAT]*.01,sat((100.-v[CHARACTER])*.02),src,&v);
    if(layered(v)&&sources&&!v[FXOFF]&&(v[DLYMIX]||v[BASS]||v[TREBLE]||v[TREMDEPTH])){
     auto postLane=[&](Track&x){
@@ -2296,6 +2870,13 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
   if(j==1&&extra&&!audible(v,1))continue;
   if(!layered(v))gain=min(gain,gainFor(stem,ceiling));
   for(size_t i=0;i<mix.size();i++){mix[i].l+=stem[i].l;mix[i].r+=stem[i].r;}
+ }
+ // Apply quick balance to the mix and every stem before linked limiting.
+ if(balance!=0.){
+  double l=cos(max(0.,balance)*tau*.25),r=cos(max(0.,-balance)*tau*.25);
+  auto pan=[&](Track& x){for(auto& f:x){f.l*=l;f.r*=r;}};
+  for(auto& x:tracks)pan(x);
+  if(extra)for(auto& x:*extra)pan(x);
  }
  // Linked peak reduction leaves the sum of the exported stems intact.
  if(extra&&layered(v)&&!tracks[1].empty()){
@@ -2410,11 +2991,17 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
   };
   addKey(mix);if(audible(v,1))addKey(tracks[1]);
   for(auto&x:*extra)addKey(x);
-  double threshold=max(peakOf(key)*.60,ceiling*.68);
+  // One stereo-linked envelope for the mix and every stem. Bound the
+  // makeup gain so gaps, ambience and tails stay quiet.
+  bool dense=sources&&v[ADAPT]&&!v[SOLO]&&v[FORCE]>0&&
+   ((audible(v,5)&&!v[at(5,LOCK)]&&(*sources)[5]&&((*sources)[5]==(*sources)[1]||(matchedMask&32u)))||
+    (audible(v,6)&&!v[at(6,LOCK)]&&(*sources)[6]&&((*sources)[6]==(*sources)[1]||(matchedMask&64u))));
+  double drive=dense?sat(v[FORCE]*.02):0.;
+  double threshold=max(peakOf(key)*(.60-.32*drive),ceiling*(.68-.31*drive));
   Track controlled=key;control(controlled,132,120,threshold);
   for(size_t i=0;i<key.size();i++){
    double t=(double(i)-v[PASSAT]*.01*key.size())/48000.;
-   double g=1.55*(key[i].l<1.e-12?1.:clamp(controlled[i].l/key[i].l,0.,1.));
+   double g=(1.55+1.10*drive)*(key[i].l<1.e-12?1.:clamp(controlled[i].l/key[i].l,0.,1.));
    if(audible(v,1)&&audible(v,6)&&key.size()&&abs(v[IMPACTSHIFT])<.01)g*=.91+.09*exp(-t*t/.00055);
    scale(mix[i],g);scale(tracks[1][i],g);
    for(auto&x:*extra)if(!x.empty())scale(x[i],g);
