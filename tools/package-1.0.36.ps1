@@ -2,12 +2,13 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Split-Path $PSScriptRoot)
 if ((Get-Content app/audiolib-desktop/Cargo.toml -Raw) -notmatch '(?m)^version = "1\.0\.36"\s*$') { throw 'Wrong version' }
-$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
 Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
 $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
 $env:RUSTUP_TOOLCHAIN = 'stable'
-rustup update stable --no-self-update
+rustc +stable --version
+clang-cl --version
 $work = Join-Path ([IO.Path]::GetTempPath()) ("oksv-"+[guid]::NewGuid())
 New-Item -ItemType Directory $work | Out-Null
 # Recover the embedded search and CLI reference documents omitted from the git tree.
