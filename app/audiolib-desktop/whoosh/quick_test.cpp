@@ -12,13 +12,451 @@ double contrast(const Track& x,int hit){
  }
  return 10*log10(head/tail);
 }
+void testRecordedContact(){
+ auto v=defaults();v[PASSAT]=48;v[IMPACTSHIFT]=7.5;v[MASS]=55;v[SPEEDP]=100;
+ int n=57600,hit=int(n*(v[PASSAT]+v[IMPACTSHIFT])*.01);
+ Track a(n),b(n);
+ Sample w;w.hz=48000;w.v.resize(24000);w.side.resize(24000);
+ bool ignition=true;
+ assert(!recordedContact(a,w,v,.5,&ignition)&&!ignition);
+ for(int i=0;i<24000;i++){
+  double t=i/48000.;
+  double burst=i>=4800?.18*exp(-(t-.1)/.024):0.;
+  w.v[i]=.12*sin(tau*176*t)+burst*sin(tau*2750*t);
+  w.side[i]=.02*sin(tau*250*t);
+ }
+ assert(abs(textureOnset(w)-4800)<300);
+ assert(recordedContact(a,w,v,.5));
+ assert(contrast(a,hit)>4.);
+ for(int i=0;i<hit-864;i++)assert(a[i].l==0.&&a[i].r==0.);
+ // Reversing both source polarities must invert the entire contact,
+ // including its low body. An unrelated synthesized oscillator would fail.
+ for(auto& f:w.v)f=-f;
+ for(auto& f:w.side)f=-f;
+ assert(recordedContact(b,w,v,.5));
+ for(int i=0;i<n;i++){
+  assert(abs(a[i].l+b[i].l)<1.e-10&&abs(a[i].r+b[i].r)<1.e-10);
+ }
+}
+// A louder isolated ping must not outrank a sustained rise in the recording.
+void testContactTexture(){
+ Sample w;w.hz=48000;w.v.resize(28800);
+ for(int i=0;i<int(w.v.size());i++){
+  double t=i/48000.;
+  double ping=(i>=4800&&i<5184)?.32:0.;
+  double swell=i>=14400&&i<21600?.16:.014;
+  w.v[i]=swell*(sin(tau*180*t)+.14*sin(tau*1060*t))+ping*sin(tau*3230*t);
+ }
+ int anchor=textureOnset(w);
+ assert(anchor>14400-1200&&anchor<14400+600);
+ // Attenuate a persistent narrow line, without moving the low body or
+ // changing relative stereo polarity. Repeat away from the original pitch.
+ for(double hz:{1875.,2820.,5125.}){
+  Track x(14400);
+  for(int i=0;i<int(x.size());i++){
+   double t=i/48000.,low=.14*sin(tau*170*t),ring=.1*cos(tau*hz*t);
+   x[i]={low+ring,low-ring};
+  }
+  softenContactRinging(x,0,int(x.size()));
+  double residual=0.;
+  for(int i=1024;i<int(x.size())-1024;i++){
+   assert(abs(.5*(x[i].l+x[i].r)-.14*sin(tau*170*i/48000.))<1.e-4);
+   residual+=pow(.5*(x[i].l-x[i].r),2);
+  }
+  assert(residual<.02*.005*(x.size()-2048));
+ }
+}
+// A short crack over steady broadband activity should open into a swell.
+// An isolated impulse in silence must not manufacture a tail.
+void testContactSwell(){
+ constexpr int center=1200,first=center-864,n=21600;
+ Track bed(n),empty(n),out(n),inverted(n);
+ out[center+997]={.94,.73};
+ assert(isolatedContactPeak(out,center,n));
+ assert(!isolatedContactPeak(out,center,center+2000));
+ assert(!sustainedContact(out,empty,empty,first,center,n,.16,.5));
+ assert(out[center+997].l==.94);
+ U seed=707u;
+ for(int i=first;i<n;i++){
+  double t=i/48000.;
+  double x=.009*sin(tau*164*t)+.003*sin(tau*412*t)+.0015*noise(seed);
+  bed[i]={x,.9*x};
+ }
+ assert(!isolatedContactPeak(bed,center,n));
+ bed[center+997]=out[center+997];
+ assert(sustainedContact(out,bed,flightLow(bed,100.),first,center,n,.16,.5));
+ assert(!isolatedContactPeak(out,center,n));
+ for(auto& f:bed)scale(f,-1.);
+ assert(sustainedContact(inverted,bed,flightLow(bed,100.),first,center,n,.16,.5));
+ double first25=0.,held=0.,total=0.;
+ for(int i=0;i<n;i++){
+  auto f=out[i];
+  assert(abs(inverted[i].l+f.l)<1.e-11&&abs(inverted[i].r+f.r)<1.e-11);
+  if(i<first)assert(f.l==0.&&f.r==0.);
+  double e=f.l*f.l+f.r*f.r;
+  if(i>=center&&i<center+1200)first25+=e;
+  if(i>=center+1200&&i<center+7200)held+=e;
+  total+=e;
+ }
+ // The approved broad front carries about a quarter of this fixture's
+ // energy. Most must remain in the burn, with an audible tail past 150 ms.
+ assert(first25>.20*total&&first25<.27*total);
+ assert(held>.65*total&&held<.75*total);
+ assert(total-held-first25>.035*total);
+ assert(out.back().l==0.&&out.back().r==0.);
+}
+// Exercise the faster pressure rise on a continuous low/mid bed with
+// a little broadband detail. A stronger hit must retain a substantial tail.
+void testContactPressure(){
+ constexpr int center=1200,first=center-864,n=21600;
+ Track source(n),soft(n),strong(n);
+ U seed=4242u;
+ for(int i=first;i<n;i++){
+  double t=(i-center)/48000.;
+  double x=.06*sin(tau*78*t)+.03*sin(tau*205*t)+.012*sin(tau*590*t)+.002*noise(seed);
+  source[i]={x,x};
+ }
+ auto sub=flightLow(source,100.);
+ assert(sustainedContact(soft,source,sub,first,center,n,.16,.2));
+ assert(sustainedContact(strong,source,sub,first,center,n,.16,.8));
+ auto band=flightLow(strong,110.),quiet=flightLow(soft,110.);
+ auto mean=[&](const Track& x,int a,int b){
+  double sum=0.;
+  for(int i=center+a*48;i<center+b*48;i++)sum+=x[i].l*x[i].l;
+  return sum/(48.*(b-a));
+ };
+ assert(mean(band,0,50)>mean(quiet,0,50)*1.20);
+ assert(mean(strong,0,50)>mean(strong,70,140));
+ assert(mean(strong,70,140)>.20*mean(strong,0,50));
+ assert(mean(strong,280,380)<.25*mean(strong,70,140));
+ assert(!isolatedContactPeak(strong,center,n));
+ for(auto f:strong)assert(f.l==f.r&&isfinite(f.l));
+}
+void testContactPlacement(){
+ const int n=16800,hit=4800;
+ Track x(n),left(n),right(n),quiet(n);
+ for(int i=0;i<n;i++){
+  double t=i/48000.;
+  double y=sin(tau*1100*t);
+  if(i>=hit&&i<hit+9600)x[i]={y,y};
+  left[i]={y,.45*y};right[i]={.45*y,y};
+ }
+ Track a=x,b=x,c=x,d=x;
+ double ratio=placeContact(a,left,hit,1.);
+ assert(ratio>0.&&abs(ratio-placeContact(b,right,hit,1.))<1.e-9);
+ placeContact(c,quiet,hit,1.);
+ placeContact(d,left,hit,0.);
+ double l=0.,r=0.,lt=0.,rt=0.;
+ for(int i=0;i<n;i++){
+  assert(c[i].l==x[i].l&&c[i].r==x[i].r);
+  assert(d[i].l==x[i].l&&d[i].r==x[i].r);
+  assert(abs(a[i].l-b[i].r)<1.e-10&&abs(a[i].r-b[i].l)<1.e-10);
+  if(i<hit||i>=hit+9600)assert(a[i].l==0.&&a[i].r==0.);
+  if(i<hit+2400){l+=a[i].l*a[i].l;r+=a[i].r*a[i].r;}
+  if(i>hit+7200){lt+=a[i].l*a[i].l;rt+=a[i].r*a[i].r;}
+ }
+ // Start within 0.25 dB of center, even for a strongly panned flight.
+ // Let the release travel a little farther along the same path.
+ assert(r>0.&&l>r&&10.*log10(l/r)<.25);
+ assert(rt>0.&&lt/rt>l/r&&10.*log10(lt/rt)<2.5);
+ // A stereo recording can be biased even when the flight is centered.
+ // Recover a steady center with channel gains, preserving stereo polarity.
+ Track offset=x;
+ for(auto& f:offset)f.r*=-1.5;
+ assert(placeContact(offset,x,hit,1.)>0.);
+ for(int i=hit;i<hit+9600;i++){
+  assert(abs(offset[i].l+offset[i].r)<1.e-10);
+  assert(abs(offset[i].l-sqrt(1.5)*x[i].l)<1.e-10);
+ }
+}
+void testGeneratedContact(){
+ auto v=defaults();v[PASSAT]=48;v[IMPACTSHIFT]=7.5;v[MASS]=55;v[SPEEDP]=100;
+ int n=57600,hit=int(n*(v[PASSAT]+v[IMPACTSHIFT])*.01);
+ Track x(n);
+ defineContact(x,v,.5);
+ assert(peakOf(x)==0.);
+ for(int i=0;i<n;i++){
+  double a=.2*sin(tau*50.*i/48000.);
+  x[i]={a,-a};
+ }
+ defineContact(x,v,.5);
+ double mono=0.,stereo=0.;
+ for(int i=0;i<hit;i++)assert(x[i].l==0.&&x[i].r==0.);
+ for(int i=hit;i<hit+2400;i++){
+  auto f=x[i];
+  mono+=.25*(f.l+f.r)*(f.l+f.r);
+  stereo+=.5*(f.l*f.l+f.r*f.r);
+ }
+ assert(mono>.8*stereo&&contrast(x,hit)>8.);
+}
+void testSidechain(){
+ Params v=defaults();v[SOLO]=0;
+ for(int j=0;j<8;j++)v[at(j,MUTE)]=0;
+ const int n=48000,hit=24000;
+ Accents parts;
+ for(auto& x:parts)x.resize(n);
+ parts[1][hit]={0.,-.8}; // right channel only
+ Track wind(n,{.1,-.1});
+ parts[0]=parts[2]=parts[3]=wind;
+ assert(reaperDuck(wind,parts,v,0).empty());
+ auto curve=reaperDuck(wind,parts,v,4);
+ assert(!curve.empty()&&curve.size()<80);
+ double depth=0;
+ for(auto [time,gain]:curve){
+  if(time==.5)depth=-20*log10(gain);
+  if(time<.492)assert(gain==1.);
+  if(time>.95)assert(gain>.99);
+ }
+ assert(depth>3.9&&depth<=4.);
+ for(int k:{0,2,3})assert(parts[k][hit].l==.1);
+ assert(wind[hit].l==.1&&parts[1][hit].r==-.8);
+ printf("REAPER envelope %.2f dB, %d points, dry motion and hit unchanged\n",depth,int(curve.size()));
+ parts[1][hit]={};
+ assert(reaperDuck(wind,parts,v,12).empty());
+}
+void testProject(){
+ Params v=defaults();v[SOLO]=0;v[PASSAT]=48;v[IMPACTSHIFT]=10;
+ for(int j=0;j<8;j++)v[at(j,MUTE)]=j!=1&&j!=6;
+ auto project=[&](int mode){
+  FILE* f=tmpfile();assert(f);
+  writeQuickRpp(f,v,mode,mode==2?DuckCurve{{0,1},{.58,.63}}:DuckCurve{},48000);
+  rewind(f);string out;int c;
+  while((c=fgetc(f))!=EOF)out+=char(c);
+  fclose(f);return out;
+ };
+ auto hybrid=project(2);
+ assert(hybrid.find("MARKER 1 0.480000000")!=string::npos);
+ assert(hybrid.find("MARKER 2 0.580000000")!=string::npos);
+ assert(hybrid.find("01_Body.wav")!=string::npos&&hybrid.find("01_Punch.wav")!=string::npos);
+ assert(hybrid.find("01_Mix.wav")==string::npos);
+ assert(hybrid.find("<VOLENV2")<hybrid.find("01_Body.wav"));
+ assert(hybrid.find("<VOLENV2",hybrid.find("01_Body.wav"))==string::npos);
+ v[at(6,MUTE)]=1;
+ auto clean=project(0);
+ assert(clean.find("MARKER 2")==string::npos&&clean.find("Punch")==string::npos);
+ v[at(6,MUTE)]=0;v[at(1,MUTE)]=1;
+ auto impact=project(1);
+ assert(impact.find("MARKER 1")==string::npos&&impact.find("Body")==string::npos);
+}
+void testStableSpace(){
+ const int n=48000;
+ Track path(n);
+ vector<double> side(n);
+ for(int i=0;i<n;i++){
+  double t=i/48000.,m=.25*sin(tau*640.*t);
+  double pan=.4*tanh(6.*(t-.5));
+  path[i]={m*(1.-pan),m*(1.+pan)};
+  side[i]=m*.13*sin(tau*28.*t)+.06*sin(tau*1750.*t);
+ }
+ auto same=path;
+ addStableSpace(same,vector<double>(n,0.));
+ for(int i=0;i<n;i++)assert(path[i].l==same[i].l&&path[i].r==same[i].r);
+ auto result=path;
+ addStableSpace(result,side);
+ double before=0.,after=0.,width=0.;
+ for(int i=0;i<n;i++){
+  auto [l,r]=path[i];auto [a,b]=result[i];
+  assert(isfinite(a)&&isfinite(b)&&abs(a+b-l-r)<1.e-12);
+  if(i<4800||i>=n-4800)continue;
+  double t=i/48000.,key=(l+r)*sin(tau*28.*t);
+  before+=key*side[i];after+=key*(b-r);
+  width+=(b-r)*sin(tau*1750.*t);
+ }
+ assert(abs(after)<.6*abs(before));
+ assert(width>.8*.06*.5*(n-9600));
+}
+void testFlightSide(){
+ Track x(12000);
+ auto silent=[](const vector<double>& detail){
+  for(double v:detail)assert(isfinite(v)&&abs(v)<1.e-10);
+ };
+ silent(flightSide(x));
+ for(int i=0;i<int(x.size());i++){
+  double m=.4*sin(tau*i*340./48000.);
+  x[i]={m,m};
+ }
+ silent(flightSide(x));
+ // An offset in channel gain alone must not produce a wider image.
+ for(auto& f:x)f.r*=.75;
+ silent(flightSide(x));
+ for(auto& f:x)f.r=-f.l;
+ silent(flightSide(x));
+ for(int i=0;i<int(x.size());i++){
+  double m=.4*sin(tau*i*340./48000.);
+  double s=.025*sin(tau*i*560./48000.);
+  x[i]={m-s,m+s};
+ }
+ auto detail=flightSide(x);
+ for(auto& f:x)swap(f.l,f.r);
+ auto flipped=flightSide(x);
+ double energy=0.;
+ for(int i=0;i<int(x.size());i++){
+  assert(isfinite(detail[i])&&abs(detail[i]+flipped[i])<1.e-10);
+  energy+=detail[i]*detail[i];
+ }
+ assert(energy>1.&&detail.front()==0.&&detail.back()==0.);
+}
+void testDirectSweep(){
+ // Native 192 kHz input, exported at 48 kHz. Check the top octave and
+ // rejection just above Nyquist without relying on loudness normalization.
+ Sample s;s.hz=192000;s.v.resize(16384);
+ auto response=[&](double hz){
+  for(int i=0;i<int(s.v.size());i++)s.v[i]=float(sin(tau*hz*i/s.hz));
+  double old=0.,hq=0.;
+  for(int i=0;i<2400;i++){
+   double t=3500.375+4*i; // Stay clear of the source edge fades.
+   double a=sampleAt(s,t,4.,0,int(s.v.size()));
+   double b=sampleAt<56>(s,t,4.,0,int(s.v.size()));
+   old+=a*a;hq+=b*b;
+  }
+  printf("192k to 48k %.0f Hz: %.2f / %.2f dB\n",hz,10*log10(old/1200.),10*log10(hq/1200.));
+  return sqrt(hq/1200.);
+ };
+ assert(abs(response(20000.)-1.)<.001);
+ assert(response(24200.)<.0003);
+}
+void testBassDirection(){
+ int n=48000,center=n/2;double nearTime=.051,beta=.31;
+ Track x(n);
+ for(int i=0;i<n;i++){
+  double a=tau*i/48000.;
+  double m=.25*sin(120.*a);
+  double pan=.82*passPoint((i-center)/48000.,nearTime,beta).pan;
+  double side=m*pan/(1.+sqrt(1.-pan*pan))+.10*sin(140.*a)+.04*sin(3100.*a);
+  x[i]={m-side,m+side};
+ }
+ auto y=x;
+ alignFlightBass(y,center,nearTime,beta,.82);
+ double bass=0.,detail=0.;
+ for(int i=0;i<n;i++){
+  assert(abs(x[i].l+x[i].r-y[i].l-y[i].r)<1.e-12);
+  double a=tau*i/48000.;
+  double delta=y[i].l-x[i].l;
+  bass+=delta*sin(140.*a);detail+=delta*sin(3100.*a);
+ }
+ assert(bass>.80*.10*n*.5);
+ assert(abs(detail)<.14*.04*n*.5);
+}
+void testContinuousFlight(){
+ const int n=48000,center=n/2;
+ Track x(n);
+ continuousFlight(x,center,.197);
+ assert(peakOf(x)==0.);
+ // A ringing high partial with a 4 ms secondary hit on the way out.
+ for(int i=0;i<n;i++){
+  double t=(i-center)/48000.,hit=(t-.095)/.004;
+  double a=.04*exp(-10.*t*t)*(1.+12.*exp(-hit*hit))*sin(tau*3400.*t);
+  x[i]={a,.65*a};
+ }
+ auto prominence=[&](){
+  double peak=0,bed=0;
+  for(int k=-240;k<240;k++){
+   auto p=[&](int frame){return x[frame+k].l*x[frame+k].l;};
+   peak+=p(center+4560);
+   bed+=.5*(p(center+3360)+p(center+5760));
+  }
+  return peak/bed;
+ };
+ double original=prominence();
+ continuousFlight(x,center,.197);
+ assert(original>20.&&prominence()<original*.25);
+ assert(peakOf(x)>.01);
+ for(auto f:x)assert(isfinite(f.l)&&abs(.65*f.l-f.r)<1.e-9);
+}
+void testRingingPass(){
+ Params v=defaults();v[SOLO]=0;v[PASSAT]=48;v[SPEEDP]=100;v[MASS]=55;
+ v[PAN]=82;v[DOP]=92;v[at(1,KEY)]=0;v[at(1,MUTE)]=0;
+ auto w=make_shared<Sample>();w->hz=48000;
+ for(int i=0;i<120000;i++){
+  double t=i/48000.-.35;
+  w->v.push_back(t<0?0.:exp(-2*t)*(.55*sin(tau*110*t)+.08*sin(tau*1755*t)));
+ }
+ array<Audio,8> src{};src[1]=w;
+ Track body(57600);Accents out;
+ assert(cleanSweep(body,out,v,src,0));
+ auto power=[&](int ms,int end,bool left){
+  double e=0;
+  for(int i=48*ms;i<48*end;i++){
+   double a=left?body[i].l:body[i].r;e+=a*a;
+  }
+  return e;
+ };
+ assert(power(260,360,true)>power(520,620,true)*.02);
+ assert(power(300,480,true)>power(300,480,false));
+ assert(power(680,900,false)>power(680,900,true));
+ assert(peakOf(body)>0 && peakOf(soloBus(body,out,v,true))==0.);
+}
+void testPassPoint(){
+ for(double beta:{0.,.15,.335}){
+  double last=-1.;
+  for(int ms=-500;ms<=500;++ms){
+   double t=ms*.001,h=.051;
+   auto point=passPoint(t,h,beta);
+   assert(point.pan>last&&point.rate>0.&&point.proximity<=1.);
+   assert(abs(point.time+beta*(hypot(h,point.time)-h)-t)<1.e-10);
+   double rate=(passPoint(t+1.e-6,h,beta).time-passPoint(t-1.e-6,h,beta).time)/2.e-6;
+   assert(abs(rate-point.rate)<1.e-7);
+   last=point.pan;
+  }
+ }
+}
 int main(){
+ testRecordedContact();
+ testContactTexture();
+ testContactSwell();
+ testContactPressure();
+ testContactPlacement();
+ testGeneratedContact();
+ testDirectSweep();
+ testBassDirection();
+ testContinuousFlight();
+ testStableSpace();
+ testFlightSide();
+ testPassPoint();
+ testRingingPass();
+ testProject();
+ testSidechain();
+ assert(quickOffsetMin(0,200)==-106);
+ assert(quickOffsetMin(0,100)==-150);
+ for(int m=0;m<=100;m++)for(int speed=50;speed<=200;speed++){
+  int lo=quickOffsetMin(m,speed);
+  double base=(21600.+360.*m)/speed;
+  assert(lo>=-150&&base+lo>=2.&&(lo==-150||base+lo<3.));
+  assert(base+150.<120000./speed);
+ }
  array<Audio,8> src{};
  auto w=make_shared<Sample>();w->hz=48000;
  for(int i=0;i<96000;i++){
   w->v.push_back(.27*sin(tau*92*i/48000)+.15*sin(tau*1440*i/48000));
   w->side.push_back(.08*sin(tau*3120*i/48000));
  }
+ src.fill(w);
+ // Changing the movement source must not replace the frozen strike input.
+ QuickMix frozen;frozen.strike=src;
+ auto other=make_shared<Sample>(*w);
+ for(auto&f:other->v)f=-f;
+ src.fill(other);
+ assert(frozen.strike[1]==w&&src[1]!=frozen.strike[1]);
+ // Render in Impact mode with the same frozen hit and a different Body.
+ auto isolated=[&](const QuickMix& locked){
+  auto v=defaults();v[LAYERED]=1;v[at(1,TYPE)]=8;v[CHARACTER]=50;
+  v[SOLO]=0;v[FXOFF]=1;v[PASSAT]=18;
+  for(int j=0;j<8;j++)v[at(j,MUTE)]=j!=6;
+  array<Track,9> tracks;tracks[8].resize(28800);tracks[1].resize(28800);
+  Accents parts;
+  finish(tracks,v,&parts,{},src[1].get(),&src,0,0.,.5,1,0.,&locked);
+  return tracks[8];
+ };
+ auto held=isolated(frozen),changed=isolated(QuickMix{});
+ src.fill(w);
+ auto original=isolated(frozen);
+ assert(peakOf(held)>0.);
+ double delta=0;
+ for(size_t i=0;i<held.size();i++){
+  assert(held[i].l==original[i].l&&held[i].r==original[i].r);
+  delta+=abs(held[i].l-changed[i].l);
+ }
+ assert(delta>1.);
  src.fill(w);
  for(int mode:{0,1,2})for(int speed:{50,100,200}){
   Params v=defaults();
@@ -29,11 +467,19 @@ int main(){
   array<Track,9> tracks;tracks[8].resize(n);tracks[1].resize(n);
   for(int i=0;i<n;i++)tracks[1][i]={w->v[i%96000],w->v[i%96000]};
   Accents parts;
-  finish(tracks,v,&parts,{},w.get(),&src,0,0.,mode?.5:0.,mode,mode==1?0.:1.);
+  QuickMix quick;quick.strike=src;
+  finish(tracks,v,&parts,{},w.get(),&src,0,0.,mode?.5:0.,mode,mode==1?0.:1.,&quick);
+  auto wind=soloBus(tracks[1],parts,v,false),hits=soloBus(tracks[1],parts,v,true);
+  if(mode==2){
+   assert(peakOf(wind)>.0001&&peakOf(hits)>.0001);
+   assert(peakOf(wind)<=.870001&&peakOf(hits)<=.870001);
+  }
   auto& x=tracks[8];
   assert(peakOf(x)>.001&&peakOf(x)<=.870001);
   assert(maxEnergy(x)<=pow(10.,(-12.+.691)/10.));
   for(int i=0;i<n;i++){
+   assert(abs(wind[i].l+hits[i].l-x[i].l)<1e-8);
+   assert(abs(wind[i].r+hits[i].r-x[i].r)<1e-8);
    Frame sum=tracks[1][i];
    for(int k=0;k<7;k++)if(audible(v,layerIds[k])){
     sum.l+=parts[k][i].l;sum.r+=parts[k][i].r;

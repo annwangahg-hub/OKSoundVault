@@ -159,6 +159,11 @@ void vary(Params&v,U&s,int only=-1){
  if(only<0&&!v[LOCKPATH]){v[PATH]=s%7;v[RANGE]=4+12*(1+noise(s));v[REV]=s&1;}
 }
 struct Point{double x,y;};
+// Quick pass is 1200 ms at 100%. Leave the initial 2 ms for attack shaping.
+// Integral arithmetic keeps the drag limits in sync with the UI at exact ms.
+int quickOffsetMin(int motion,int speed){
+ return max(-150,2-(21600+360*clamp(motion,0,100))/clamp(speed,50,200));
+}
 double lengthMs(const Params&v){
  if(v[SYNCFRAME])return 1000*v[FRAMECOUNT]/v[FRAMERATE];
  if(v[SYNCBEAT])return 60000*v[BEATS]/v[TEMPO];
@@ -182,12 +187,13 @@ Point route(const Params&v,double t){
 struct Frame{double l=0,r=0;};
 // Blackman-windowed sinc. Use a shared phase for both channels and narrow
 // the interpolation bandwidth at higher playback rates to suppress foldback.
+template<int lobes=28>
 double sampleAt(const Sample&w,double x,double step,int lo,int hi,double*side=nullptr){
  if(side)*side=0;
  const float*diff=side&&!w.side.empty()?w.side.data():nullptr;
  double width=0;
  if(x<lo||x>=hi)return 0;
- constexpr int lobes=28, resolution=512, limit=lobes*resolution;
+ constexpr int resolution=512, limit=lobes*resolution;
  static const auto lut=[]{
   array<double,limit+1> a{};a[0]=1;
   for(int i=1;i<=limit;i++){
@@ -196,7 +202,7 @@ double sampleAt(const Sample&w,double x,double step,int lo,int hi,double*side=nu
   }
   return a;}();
  double fc=min(1.,.94/max(.01,step)),sum=0,norm=0;
- int radius=min(256,int(ceil(lobes/fc)));
+ int radius=min(256*lobes/28,int(ceil(lobes/fc)));
  for(int k=max(lo,int(x)-radius+1);k<min(hi,int(x)+radius+1);k++){
   double z=abs(k-x)*fc*resolution;if(z>=limit)continue;
   int i=int(z);double weight=lut[i]+(z-i)*(lut[i+1]-lut[i]);

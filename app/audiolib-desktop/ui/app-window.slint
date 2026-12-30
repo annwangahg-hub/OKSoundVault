@@ -6914,7 +6914,7 @@ export component AppWindow inherits Window {
                 color:#c6ced4;font-size:13px;overflow:elide;
                 text:root.pass-source!="" ? root.pass-source : root.selected-name!="" ? root.selected-name : "在声音列表中选择素材或筛选音效库";}
             HorizontalLayout {x:parent.width - 205px;y:7px;width:205px;height:30px;spacing:6px;
-                FxKey {caption:"复位";clicked=>{root.pass-motion=100;root.pass-pitch=0;root.pass-pan=0;root.pass-speed=100;root.pass-impact=50;root.pass-size=55;root.pass-offset=0;root.who-action(23,0,0);}}
+                FxKey {caption:"复位";clicked=>{root.pass-solo=0;root.pass-duck=4;root.pass-motion=100;root.pass-pitch=0;root.pass-pan=0;root.pass-speed=100;root.pass-impact=50;root.pass-size=55;root.pass-offset=45;root.who-action(23,0,0);}}
                 FxKey {caption:"高级";clicked=>{root.switch-pass();}}
                 FxKey {caption:"收起";clicked=>{root.who-visible=false;}}
             }
@@ -6924,10 +6924,42 @@ export component AppWindow inherits Window {
                 if root.pass-ms>0: Rectangle {
                     x:8px;width:parent.width - 16px;
                     Image {y:3px;width:parent.width;height:64px;source:root.pass-wave;image-fit:fill;}
-                    Rectangle {x:(parent.width - self.width)*root.pass-contact;y:3px;width:2px;height:64px;background:#ffce78;}
+                    if root.pass-impact>0: Rectangle {
+                        x:parent.width * (root.pass-anchor + root.pass-min-offset / max(1,root.pass-ms));
+                        width:parent.width * (150 - root.pass-min-offset) / max(1,root.pass-ms);
+                        y:3px;height:3px;background:#846941;
+                    }
+                    Rectangle {
+                        x:parent.width * root.pass-marker - 1px;y:3px;width:2px;height:64px;background:#ffce78;
+                        if root.pass-impact>0: Rectangle {x:-5px;width:12px;height:7px;border-radius:2px;background:#ffce78;}
+                    }
                     if root.pass-cursor>=0: Rectangle {x:(parent.width - self.width)*root.pass-cursor;y:3px;width:1px;height:64px;background:white;}
+                    if root.pass-impact>0: TouchArea {
+                        y:3px;height:64px;width:parent.width;mouse-cursor:ew-resize;
+                        private property <bool> dragging: false;
+                        private property <int> original;
+                        private property <length> grab-offset;
+                        function adjust() {
+                            root.pass-offset = clamp(round(((self.mouse-x - self.grab-offset) / max(1px,self.width) - root.pass-anchor) * root.pass-ms),root.pass-min-offset,150);
+                        }
+                        pointer-event(e)=>{
+                            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                                self.original=root.pass-offset;
+                                self.grab-offset=abs(self.mouse-x - root.pass-marker * self.width)<=6px ? self.mouse-x - root.pass-marker * self.width : 0px;
+                                self.dragging=true;
+                                self.adjust();
+                            } else if self.dragging && e.kind==PointerEventKind.cancel {
+                                self.dragging=false;
+                                root.pass-offset=self.original;
+                            } else if self.dragging && e.kind==PointerEventKind.up && e.button==PointerEventButton.left {
+                                self.dragging=false;
+                                if root.pass-offset!=self.original { root.who-action(23,0,0); }
+                            }
+                        }
+                        moved=>{if self.dragging {self.adjust();}}
+                    }
                     Text {y:67px;height:19px;font-size:11px;color:#9bb2b9;text:"0 ms";}
-                    Text {y:67px;height:19px;width:parent.width;horizontal-alignment:center;font-size:11px;color:#ffce78;text:"落点 "+round(root.pass-contact*root.pass-ms)+" ms";}
+                    Text {y:67px;height:19px;width:parent.width;horizontal-alignment:center;font-size:11px;color:#ffce78;text:(root.pass-impact==0 ? "掠过点 " : "撞击点 ")+round(root.pass-marker*root.pass-ms)+" ms";}
                     Text {y:67px;height:19px;width:parent.width;horizontal-alignment:right;font-size:11px;color:#9bb2b9;text:root.pass-ms+" ms";}
                 }
             }
@@ -6936,18 +6968,22 @@ export component AppWindow inherits Window {
                 PassControl {title:"Pan";unit:root.pass-pan==0 ? " C" : root.pass-pan<0 ? " L" : " R";lo:-100;hi:100;val<=>root.pass-pan;edited=>{root.who-action(23,0,0);}}
                 PassControl {title:"Speed";unit:"%";lo:50;hi:200;val<=>root.pass-speed;edited=>{root.who-action(23,0,0);}}
                 PassControl {title:"Size";unit:"%";lo:0;hi:100;val<=>root.pass-size;edited=>{root.who-action(23,0,0);}}
-                PassControl {title:"落点";unit:" ms";lo:-150;hi:150;val<=>root.pass-offset;edited=>{root.who-action(23,0,0);}}
+                if root.pass-impact==0: Rectangle {
+                    horizontal-stretch:1;background:#24292f;border-radius:6px;
+                    Text {text:"无撞击层";horizontal-alignment:center;vertical-alignment:center;color:#91a1ad;font-size:12px;}
+                }
+                if root.pass-impact>0: PassControl {title:"落点";unit:" ms";lo:root.pass-min-offset;hi:150;val<=>root.pass-offset;edited=>{root.who-action(23,0,0);}}
                 PassControl {title:"Motion";unit:"%";lo:0;hi:100;val<=>root.pass-motion;edited=>{if root.pass-motion==0 && root.pass-impact==0 {root.pass-motion=1;}root.who-action(23,0,0);}}
                 PassControl {title:"Impact";unit:"%";lo:0;hi:100;val<=>root.pass-impact;edited=>{if root.pass-impact==0 && root.pass-motion==0 {root.pass-impact=1;}root.who-action(23,0,0);}}
             }
             HorizontalLayout {x:0px;y:218px;width:parent.width;height:37px;spacing:7px;
                 FxKey {caption:"选中生成";lit:true;clicked=>{root.who-action(20,0,0);}}
-                FxKey {caption:"智能生成";lit:true;clicked=>{root.who-action(21,0,0);}}
-                FxKey {caption:"再生成";clicked=>{root.who-action(22,0,0);}}
+                FxKey {caption:"筛选随机";lit:true;clicked=>{root.who-action(21,0,0);}}
+                FxKey {caption:root.pass-lock-wind && root.pass-lock-hit ? "已锁定" : root.pass-lock-wind ? "换撞击" : root.pass-lock-hit ? "换掠过" : "再生成";clicked=>{root.who-action(22,0,0);}}
                 FxKey {caption:"试听 / 停止";clicked=>{root.who-action(7,0,0);}}
                 FxKey {caption:"导出 WAV + 分轨";clicked=>{root.who-action(8,0,0);}}
                 FxKey {caption:"打开目录";clicked=>{root.who-action(15,0,0);}}
-                FxKey {caption:"REAPER";clicked=>{root.who-action(9,0,0);}}
+                FxKey {caption:"送至 REAPER";clicked=>{root.who-action(9,0,0);}}
             }
             HorizontalLayout {x:0px;y:264px;width:parent.width;height:31px;spacing:7px;
                 if root.pass-motion>0 && root.pass-impact>0: FxKey {width:126px;caption:root.impact-folder=="" ? "指定 Impact 库" : "更换 Impact 库";lit:root.impact-folder!="";clicked=>{root.who-action(24,0,0);}}
@@ -6955,7 +6991,39 @@ export component AppWindow inherits Window {
                 Text {horizontal-stretch:1;vertical-alignment:center;overflow:elide;color:#a7b4bf;font-size:12px;text:root.pass-motion==0 ? "由运动素材生成独立撞击" : root.pass-impact==0 ? "纯掠过 · 无撞击层" : root.impact-folder=="" ? "取材范围  ·  当前筛选 / 多选" : "Impact  ·  "+root.impact-folder;}
                 Text {vertical-alignment:center;horizontal-alignment:right;color:#86d7cb;font-size:13px;text:root.pass-layers;}
             }
-            Text {x:0px;y:300px;width:parent.width;height:32px;text:root.who-status;overflow:elide;color:#b4c2c8;font-size:13px;}
+            HorizontalLayout {x:0px;y:303px;width:parent.width;height:31px;spacing:6px;
+                if root.pass-motion>0 && root.pass-impact>0: FxKey {caption:"Mix";lit:root.pass-solo==0;clicked=>{root.who-action(26,0,0);}}
+                if root.pass-motion>0 && root.pass-impact>0: FxKey {caption:"Solo Whoosh";lit:root.pass-solo==1;clicked=>{root.who-action(26,1,0);}}
+                if root.pass-motion>0 && root.pass-impact>0: FxKey {caption:"Solo Impact";lit:root.pass-solo==2;clicked=>{root.who-action(26,2,0);}}
+                if root.pass-motion>0 && root.pass-impact>0: Rectangle {
+                    width:207px;background:#24292f;border-radius:5px;
+                    Text {x:7px;width:117px;vertical-alignment:center;font-size:12px;color:#d5dfdf;text:root.pass-duck==0 ?  "RPP 避让 关" : "RPP 避让 "+root.pass-duck+" dB";}
+                    Rectangle {x:125px;y:14px;width:72px;height:4px;background:#485058;
+                        Rectangle {width:parent.width * root.pass-duck / 12;background:#75cabe;}
+                        Rectangle {x:parent.width * root.pass-duck / 12 - 5px;y:-3px;width:10px;height:10px;border-radius:5px;background:#d5fff7;}
+                    }
+                    TouchArea {x:117px;width:88px;mouse-cursor:ew-resize;
+                        function set-level(){root.pass-duck=round(12 * clamp((self.mouse-x - 8px)/72px,0,1));}
+                        pointer-event(e)=>{
+                            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left { self.set-level(); }
+                            if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel { root.who-action(29,0,0); }
+                        }
+                        moved=>{if self.pressed {self.set-level();}}
+                    }
+                }
+                FxKey {caption:root.pass-lock-wind ? "已锁 Whoosh" : "锁定 Whoosh";lit:root.pass-lock-wind;clicked=>{root.who-action(27,0,0);}}
+                FxKey {caption:root.pass-lock-hit ? "已锁 Impact" : "锁定 Impact";lit:root.pass-lock-hit;clicked=>{root.who-action(28,0,0);}}
+            }
+            HorizontalLayout {x:0px;y:342px;width:parent.width;height:31px;spacing:6px;
+                FxKey {width:134px;caption:"选中 + 筛选配层";clicked=>{root.who-action(31,0,0);}}
+                Text {width:74px;text:"同源变体";color:#b4c2c8;font-size:13px;vertical-alignment:center;horizontal-alignment:center;}
+                FxKey {caption:"A";lit:root.pass-take==0;clicked=>{root.who-action(30,0,0);}}
+                FxKey {caption:"B";lit:root.pass-take==1;clicked=>{root.who-action(30,1,0);}}
+                FxKey {caption:"C";lit:root.pass-take==2;clicked=>{root.who-action(30,2,0);}}
+                FxKey {caption:"D";lit:root.pass-take==3;clicked=>{root.who-action(30,3,0);}}
+                Text {width:176px;text:"避让仅应用于 REAPER";color:#a7b4bf;font-size:12px;vertical-alignment:center;horizontal-alignment:right;}
+            }
+            Text {x:0px;y:380px;width:parent.width;height:32px;text:root.who-status;overflow:elide;color:#b4c2c8;font-size:13px;}
         }
         if !root.who-simple: Rectangle {
         HorizontalLayout {
@@ -10535,17 +10603,27 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
     in-out property <int> pass-pan: 0;
     in-out property <int> pass-speed: 100;
     in-out property <int> pass-motion: 100;
+    in-out property <int> pass-solo: 0;
+    in property <int> pass-take: -1;
+    in-out property <bool> pass-lock-wind;
+    in-out property <bool> pass-lock-hit;
+    in-out property <int> pass-duck: 4;
     in-out property <int> pass-impact: 50;
     in property <image> pass-wave;
     in property <float> pass-contact;
+    // 1200 ms at 100% speed, with the pass at 18–48% of duration.
+    out property <int> pass-min-offset: max(-150,2 - floor((21600 + 360 * root.pass-motion) / root.pass-speed));
+    private property <float> pass-anchor: 0.18 + 0.003 * root.pass-motion;
+    private property <float> pass-marker: root.pass-impact==0 ? root.pass-contact :
+        root.pass-anchor + max(root.pass-min-offset,root.pass-offset) / max(1,root.pass-ms);
     in property <float> pass-cursor: -1;
     in property <int> pass-ms;
     in property <string> pass-source;
-    in-out property <int> pass-offset: 0;
+    in-out property <int> pass-offset: 45;
     in-out property <int> pass-size: 55;
     in property <string> impact-folder;
     in property <string> pass-layers;
-    private property <length> who-height: root.layer-open || !root.who-simple ? 680px : 342px;
+    private property <length> who-height: root.layer-open || !root.who-simple ? 680px : 421px;
     private property <length> who-pad: root.who-visible && root.who-simple ? 0px : max(0px,(studio-rail.height - root.who-height) / 2);
     private property <length> studio-overflow: max(0px,((root.who-visible || root.layer-open) ? root.who-height + root.who-pad : root.studio-body) - root.studio-growth);
     private property <length> studio-body: 473px;

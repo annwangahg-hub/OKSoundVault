@@ -1,4 +1,8 @@
-Windows x64 / Rust stable MSVC, Visual Studio C++ tools, Windows SDK, LLVM. See upstream README for prerequisites. From extracted source root in PowerShell:
+OKSoundVault 1.0.37 for Windows x64
+
+Use the v1.0.37 source tree, PowerShell 7, Rust stable MSVC, Visual Studio 2022 C++ tools, Windows SDK and LLVM. Run ./tools/package-1.0.37.ps1 from the repository root to reproduce the Windows build, Whoosh regression tests, portable ZIP and updater fixture. Use a clean checkout with network access. The script restores the embedded reference files from the tracked v1.0.15 source archive and verifies the previous release assets before packaging. Output goes to dist/1.0.37. Publishing is a separate GitHub Actions step.
+
+For a binary-only rebuild after preparing the embedded reference files, run these commands in a Visual Studio x64 developer PowerShell with LLVM on PATH.
 . ./crates/audiolib-foley/fetch-model.ps1
 . ./tools/prepare-asio.ps1
 $env:CXXFLAGS='/EHsc'

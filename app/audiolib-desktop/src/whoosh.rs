@@ -1,10 +1,31 @@
 use super::*;
+#[path="whoosh_takes.rs"] mod takes;
+use takes::Settings as PassSettings;
+type Preview = (Arc<tempfile::TempDir>,f32);
+
+fn settings(ui:&AppWindow)->PassSettings {
+ PassSettings{pitch:ui.get_pass_pitch(),pan:ui.get_pass_pan(),speed:ui.get_pass_speed(),
+  size:ui.get_pass_size(),motion:ui.get_pass_motion(),impact:ui.get_pass_impact(),offset:ui.get_pass_offset()}
+}
+fn apply_take(ui:&AppWindow,t:PassSettings){
+ ui.set_pass_pitch(t.pitch);ui.set_pass_pan(t.pan);ui.set_pass_speed(t.speed);
+ ui.set_pass_size(t.size);ui.set_pass_motion(t.motion);ui.set_pass_impact(t.impact);
+ ui.set_pass_offset(t.offset);
+ if t.motion==0||t.impact==0{ui.set_pass_solo(0);}
+}
+fn open_project(ui:&AppWindow,dir:&Path){
+ match oklayer::open_reaper(&dir.join("Whoosh.rpp")){
+  Ok(())=>info(ui,"已请求 REAPER 在新标签页打开分轨工程"),
+  Err(e)=>info(ui,format!("已保留分轨 · {e}"))
+ }
+}
 #[path="whoosh_scope.rs"] mod scope;
 use std::{path::{PathBuf,Path},os::windows::ffi::OsStrExt,sync::mpsc::{self,Receiver},time::Instant};
 #[repr(C)]
 struct Item {x:f32,y:f32,w:f32,h:f32,color:u32,style:i32,align:i32,text:[u16;160]}
 unsafe extern "C"{
- fn okw_quick(s:usize,preview:i32,pitch:i32,pan:i32,speed:i32,impact:i32,size:i32,offset:i32,mask:u32,motion:i32)->usize;
+ fn okw_quick(s:usize,preview:i32,pitch:i32,pan:i32,speed:i32,impact:i32,size:i32,offset:i32,mask:u32,motion:i32,duck:i32)->usize;
+ fn okw_strike_source(s:usize,j:i32,a:usize);
  fn okw_take_layers(s:usize)->bool;
  fn okw_lane_path(s:usize,j:i32,path:*mut u16);
  fn okw_timbre(a:usize,out:*mut f64)->bool;
@@ -42,15 +63,17 @@ enum Done{
  Quick(Audio,PathBuf,i64,u64,QuickParts),
  Loaded(Audio,i32,PathBuf,i64),
  Matched(Vec<(i32,Audio,PathBuf,i64)>,u64),
- Printed(PathBuf,i32),
- Heard(tempfile::TempDir,f32,Option<f32>,f32,u64,f32,[f32;140],Vec<u8>,f32),
+ Printed(PathBuf,i32,bool),
+ Heard(Arc<tempfile::TempDir>,f32,Option<f32>,f32,u64,f32,[f32;140],Vec<u8>,f32),
 }
 type CancelLayers=Arc<std::sync::atomic::AtomicBool>;
 struct Session{
+ takes:[PassSettings;4], previews:[Option<Preview>;4],active:usize,
+ stems:Option<Preview>,hit_id:i64,
  quick_mask:u32,impact_dir:Option<PathBuf>,
  matching:Option<CancelLayers>,
- s:usize,discard:bool,pending:Option<Receiver<Result<Done,String>>>,cache:Option<tempfile::TempDir>,playing:Option<(Instant,f32,f32,u64)>,
- export:Option<PathBuf>,ids:[i64;8],monitor:f32,approved:bool,wait:Option<Instant>,following:bool,started:bool,refresh:Option<Instant>,
+ s:usize,discard:bool,pending:Option<Receiver<Result<Done,String>>>,cache:Option<Arc<tempfile::TempDir>>,playing:Option<(Instant,f32,f32,u64)>,
+ export:Option<PathBuf>,stale_export:bool,ids:[i64;8],monitor:f32,approved:bool,wait:Option<Instant>,following:bool,started:bool,refresh:Option<Instant>,
 }
 impl Drop for Session{fn drop(&mut self){if self.s!=0{unsafe{okw_free(self.s)}}}}
 fn base()->Result<PathBuf,String>{
@@ -75,18 +98,21 @@ fn source(fx:Fx,start:f64,end:f64,j:i32,id:i64)->Result<Done,String>{
  if a.0==0{return Err("解码失败，请框选更短的片段".into())}
  Ok(Done::Loaded(a,j,p,id))
 }
-fn generate(job:Snapshot,preview:bool,volume:f32,ticket:u64)->Result<Done,String>{
+fn generate(job:Snapshot,preview:bool,volume:f32,ticket:u64,solo:i32,cached:Option<Preview>,send_to_reaper:bool)->Result<Done,String>{
  if !preview{
  let dir=base()?.join(format!("Pass-{}-{}",chrono::Local::now().format("%Y%m%d-%H%M%S"),&uuid::Uuid::new_v4().to_string()[..6]));
  std::fs::create_dir_all(dir.parent().unwrap()).map_err(|e|e.to_string())?;
  std::fs::create_dir(&dir).map_err(|e|e.to_string())?;
  let n=job.render(&dir);if n<1{return Err("写入分轨失败，请检查磁盘空间".into())}
- return Ok(Done::Printed(dir,n))
+ return Ok(Done::Printed(dir,n,send_to_reaper))
  }
- let tmp=tempfile::tempdir().map_err(|e|e.to_string())?;
- let contact=unsafe{okw_contact(job.0)};
- if job.render(tmp.path())!=1{return Err("试听生成失败".into())}
- let p=tmp.path().join("01_Mix.wav");
+ let (tmp,contact)=if let Some(pair)=cached {pair} else {
+  let tmp=Arc::new(tempfile::tempdir().map_err(|e|e.to_string())?);
+  let contact=unsafe{okw_contact(job.0)};
+  if job.render(tmp.path())!=1{return Err("试听生成失败".into())}
+  (tmp,contact)
+ };
+ let p=tmp.path().join(match solo{1=>"01_SoloWhoosh.wav",2=>"01_SoloImpact.wav",_=>"01_Mix.wav"});
  let report=studio::scan(&p,0.,5.)?;
  let rms=report.who_lufs.map(|x|x+20.*volume.max(0.000001).log10());
  let data=std::fs::read(p).map_err(|e|e.to_string())?;
@@ -157,7 +183,7 @@ fn impact_files(root:&Path,random:usize)->Result<Vec<PathBuf>,String>{
  if files.is_empty(){return Err("指定的 Impact 库未找到 WAV，请更换目录或停用".into())}
  Ok(files)
 }
-fn quick_parts(body:&Audio,origin:&Path,mut pool:Vec<PathBuf>,folder:Option<&Path>,random:usize)->Result<QuickParts,String>{
+fn quick_parts(body:&Audio,origin:&Path,mut pool:Vec<PathBuf>,folder:Option<&Path>,random:usize,previous_hit:Option<&Path>,skip_hits:bool)->Result<QuickParts,String>{
  let mut sig=[0.;5];unsafe{okw_timbre(body.0,sig.as_mut_ptr());}
  let mut candidates=Vec::new();
  let mut seen=std::collections::HashSet::new();
@@ -185,6 +211,7 @@ fn quick_parts(body:&Audio,origin:&Path,mut pool:Vec<PathBuf>,folder:Option<&Pat
  }
  let mut parts=Vec::new();
  for j in [6,0,5,2,4,3,7]{
+  if skip_hits&&j>=4{continue}
   let mut best=None;let mut score=-1e9;
   for (index,(external,path,audio,tone)) in candidates.iter().enumerate(){
    if *external!=(folder.is_some()&&j>=4){continue}
@@ -194,7 +221,9 @@ fn quick_parts(body:&Audio,origin:&Path,mut pool:Vec<PathBuf>,folder:Option<&Pat
    let words=match j{0=>"air wind whoosh 风",2=>"noise cloth scrape 摩擦",3=>"tail reverb rumble 尾",4=>"snap crack click 碎",5=>"sub boom low 重",6=>"punch slam hit impact 撞击",_=>"ring resonance tail 余震"};
    let bonus=if words.split_whitespace().any(|w|material_tag(&label,w)){0.22}else{0.};
    let distance=if j>=4{contact_distance(&sig,tone,j)}else{material_distance(&sig,tone)};
-   let merit=quality+bonus-0.28*distance;
+   // Prefer a fresh Punch on reroll, but allow a one-file bank.
+   let repeat=if j==6&&previous_hit==Some(path.as_path()){10.}else{0.};
+   let merit=quality+bonus-0.28*distance-repeat;
    if merit>score{score=merit;best=Some(index);}
   }
   if let Some(index)=best{
@@ -414,7 +443,7 @@ impl Session{
  let automatic=std::mem::take(&mut self.following);
  if std::mem::take(&mut self.discard){
   ui.set_who_running(self.refresh.is_some());
-  if let Ok(Done::Printed(dir,n))=done{info(ui,format!("上次导出 {n} 组 · {}",dir.display()));}else{info(ui,"就绪，请重新生成");}
+  if let Ok(Done::Printed(dir,n,_))=done{info(ui,format!("上次导出 {n} 组 · {}",dir.display()));}else{info(ui,"就绪，请重新生成");}
   return
  }
  match done{
@@ -422,17 +451,32 @@ impl Session{
   if !ui.get_who_visible()||!ui.get_who_simple()||generation!=c.search_generation.load(Ordering::Acquire){
    info(ui,"筛选条件已改变，请重新生成");return
   }
-  unsafe{okw_put(self.s,audio.0,1,wide(&path).as_ptr())}
-  let hits=parts.iter().filter(|p|p.0>=4).count();
-  ui.set_pass_layers(format!("运动素材 {}   ·   独立撞击 {}",1+parts.len()-hits,hits).into());
-  self.quick_mask=0;
+  let keep_wind=ui.get_pass_lock_wind();
+  let keep_hit=ui.get_pass_lock_hit();
+  if !keep_wind{
+   self.quick_mask&=0xf0;
+   unsafe{okw_put(self.s,audio.0,1,wide(&path).as_ptr())}
+   self.ids[1]=id;
+   ui.set_pass_source(path.file_name().unwrap_or_default().to_string_lossy().to_string().into());
+  }
+  if !keep_hit{
+   self.quick_mask&=0x0f;
+   self.hit_id=id;
+   unsafe{okw_strike_source(self.s,1,audio.0)}
+  }
   for (j,a,p) in parts{
+   // Derived strikes need their own source references even with no external library.
+   if j<4&&!keep_hit{unsafe{okw_strike_source(self.s,j,a.0)}}
+   if (j<4&&keep_wind)||(j>=4&&keep_hit){continue}
    unsafe{okw_put(self.s,a.0,j,wide(&p).as_ptr())}
    self.quick_mask|=1u32<<j;
   }
-  self.ids[1]=id;self.started=true;self.export=None;self.refresh=None;
+  let hits=(self.quick_mask&0xf0).count_ones();
+  ui.set_pass_layers(format!("运动 {} · 撞击 {}",1+(self.quick_mask&0x0d).count_ones(),if hits==0{"合成".to_string()}else{hits.to_string()}).into());
+  self.active=0;ui.set_pass_take(0);
+  self.takes=settings(ui).variants();self.previews=Default::default();
+  self.started=true;self.stems=None;self.export=None;self.refresh=None;
   ui.set_pass_ms(0);
-  ui.set_pass_source(path.file_name().unwrap_or_default().to_string_lossy().to_string().into());
   self.run(c,ui,7,0,0);return
  }
  Ok(Done::Matched(layers,key))=>{
@@ -467,8 +511,16 @@ impl Session{
   }
  }
  info(ui,format!("已加入 {} · 点「试听」 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
- Ok(Done::Printed(dir,n))=>{if self.refresh.is_none(){self.export=Some(dir);}info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
+ Ok(Done::Printed(dir,n,open))=>{
+  if !self.stale_export&&self.refresh.is_none(){
+   if open{open_project(ui,&dir)}else{info(ui,format!("已导出 {n} 组 WAV 分轨和 REAPER 工程"));}
+   self.export=Some(dir);
+  }else{info(ui,"已保留上一版导出，当前参数已变更");}
+ }
  Ok(Done::Heard(tmp,pk,lufs,secs,job,volume,bins,rgb,contact))=>{
+ if ui.get_who_simple() && self.refresh.is_none() && MIX_JOB.load(Ordering::SeqCst)==job{
+  self.stems=Some((tmp.clone(),contact));
+ }
  if self.refresh.is_some(){info(ui,"参数已更新，正在准备新的试听…");}
  else if MIX_JOB.load(Ordering::SeqCst)!=job||(ui.get_volume()-volume).abs()>0.001{info(ui,"素材或音量已改变，请重新试听");}
  else if lufs.is_some_and(|l|l> -9.)&&!self.approved{
@@ -482,7 +534,8 @@ impl Session{
  }
  unsafe{okw_wave(self.s,bins.as_ptr(),secs)}
  self.monitor=volume;self.approved=false;self.cache=Some(tmp);self.playing=Some((Instant::now(),secs,pk,job));
- info(ui,format!("当前合成 · {:.1} dB 监听 · {} · 可在 Whoosh 预设页开启调参自动试听",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
+ let bus=if ui.get_who_simple(){match ui.get_pass_solo(){1=>"Solo Whoosh · 导出仍为完整混音",2=>"Solo Impact · 导出仍为完整混音",_=>"Mix"}}else{"当前合成"};
+ info(ui,format!("{bus} · {:.1} dB 监听 · {}",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
  else{info(ui,"播放失败，请检查 Windows 默认设备");}}
  Err(msg) if was_matching && self.wait.is_none() && ui.get_who_visible()=>{
   self.run(c,ui,7,0,0);info(ui,format!("配层未完成，保留当前声音 · {msg}"));return
@@ -520,8 +573,48 @@ impl Session{
  if op==10{self.wait=None;self.stop();ui.set_who_running(self.pending.is_some());ui.set_who_items(Default::default());return}
  if op==11{self.poll(c,ui);return}
  if ui.get_who_simple(){
-  if op==0{ui.set_who_running(self.pending.is_some());info(ui,"智能生成自动组合素材 · 落点以最近点为零 · 松开推子自动试听");return}
+  if op==0{ui.set_who_running(self.pending.is_some());info(ui,"选中或筛选素材生成 · A/B/C/D 同源对比 · 发送当前版本到 REAPER");return}
+  if op==29{
+   self.stale_export=true;
+   self.export=None;
+   info(ui,"避让只写入 REAPER 音量包络，试听与 WAV 不受影响");return
+  }
+  if op==30{
+   if !self.started{info(ui,"请先从选中片段或搜索结果生成");return}
+   if self.pending.is_some(){info(ui,"请等待当前任务完成");return}
+   let next=x.clamp(0,3) as usize;
+   self.stop();self.refresh=None;self.approved=false;
+   self.takes[self.active]=settings(ui);
+   self.previews[self.active]=self.stems.take();
+   self.active=next;ui.set_pass_take(next as i32);
+   apply_take(ui,self.takes[next]);self.stems=self.previews[next].take();
+   self.export=None;ui.set_pass_ms(0);
+   self.run(c,ui,7,0,0);return
+  }
+  if matches!(op,26|27|28){
+   if self.pending.is_some(){info(ui,"请等待当前任务完成");return}
+   if !self.started{info(ui,"请先生成一组声音");return}
+   if op==27||op==28{
+    if op==27{ui.set_pass_lock_wind(!ui.get_pass_lock_wind())}
+    else{ui.set_pass_lock_hit(!ui.get_pass_lock_hit())}
+    info(ui,match (ui.get_pass_lock_wind(),ui.get_pass_lock_hit()){
+     (true,true)=>"两组素材已锁定 · 可调参或导出",
+     (true,false)=>"已锁定 Whoosh · 下次只更换撞击素材",
+     (false,true)=>"已锁定 Impact · 下次只更换运动素材",
+     _=>"素材锁定已解除"
+    });
+    return
+   }
+   if x!=0&&(ui.get_pass_motion()==0||ui.get_pass_impact()==0){info(ui,"请在 Hybrid 下独听分层");return}
+   ui.set_pass_solo(x.clamp(0,2));ui.set_pass_ms(0);
+   self.stop();self.approved=false;
+   self.run(c,ui,7,0,0);return
+  }
   if op==23{
+   self.stale_export=true;
+   self.stems=None;
+   if ui.get_pass_motion()==0||ui.get_pass_impact()==0{ui.set_pass_solo(0);}
+   ui.set_pass_offset(ui.get_pass_offset().clamp(ui.get_pass_min_offset(),150));
    ui.set_pass_ms(0);
    self.approved=false;self.export=None;
    if self.started{self.stop();self.refresh=Some(Instant::now());ui.set_who_running(true);}
@@ -537,14 +630,26 @@ impl Session{
    }else{self.impact_dir=None;ui.set_impact_folder("".into());}
    info(ui,"取材范围已更新，下次生成生效");return
   }
-  if matches!(op,20|21|22){
-   let folder=if ui.get_pass_motion()>0 && ui.get_pass_impact()>0{self.impact_dir.clone()}else{None};
+  if matches!(op,20|21|22|31){
+   let keep_wind=ui.get_pass_lock_wind();
+   let keep_hit=ui.get_pass_lock_hit();
+   if keep_wind&&keep_hit{info(ui,"两组素材都已锁定，请先解锁一组");return}
+   if op==31&&keep_wind{info(ui,"请先解锁 Whoosh，才能用选中片段替换主体");return}
+   if keep_wind&&ui.get_pass_impact()==0||keep_hit&&ui.get_pass_motion()==0{
+    info(ui,"当前发声的素材已锁定，请先解锁或切换 Hybrid");return
+   }
+   let folder=if !keep_hit && ui.get_pass_motion()>0 && ui.get_pass_impact()>0{self.impact_dir.clone()}else{None};
+   let previous_hit=if op==22&&!keep_hit&&self.quick_mask&64!=0{
+    let mut buf=[0u16;1024];
+    unsafe{okw_lane_path(self.s,6,buf.as_mut_ptr())}
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..buf.iter().position(|&c|c==0).unwrap_or(buf.len())])))
+   }else{None};
    let op=if op==22{21}else{op};
    if c.remote_read_only(){info(ui,"请先切换到本地音效库");return}
    if self.pending.is_some(){info(ui,"正在生成，请稍候");return}
-   if op==21 && ui.get_ai_batch_searching(){info(ui,"请等筛选完成后再生成");return}
+   if op!=20 && ui.get_ai_batch_searching(){info(ui,"请等筛选完成后再生成");return}
    let generation=c.search_generation.load(Ordering::Acquire);
-   let picked=if op==20{
+   let picked=if op==20||op==31{
     let state=c.slice.lock().unwrap();
     let Some(s)=state.source.as_ref().filter(|s|!s.remote&&ui.get_waveform_ready())else{info(ui,"请选中音效并等待波形载入");return};
     if c.selected.lock().unwrap().as_ref().map(|f|f.id)!=Some(s.file.id){info(ui,"波形切换中");return}
@@ -552,25 +657,25 @@ impl Session{
     Some((PathBuf::from(&s.file.file_path),s.file.id,a,b.min(a+30.)))
    }else{None};
    let mut req=c.request.lock().unwrap().clone();
-   if op==21&&!c.result_pages.lock().unwrap().matches_current_request(&req){info(ui,"正在更新筛选结果，请稍候");return}
+   if op!=20&&!c.result_pages.lock().unwrap().matches_current_request(&req){info(ui,"正在更新筛选结果，请稍候");return}
    let provider=c.provider();
-   let previous=self.ids[1];
+   let previous=if keep_wind{self.hit_id}else{self.ids[1]};
    let checked=c.multi_selection.lock().unwrap().clone();
    let use_checked=checked.len()>1;
    let visible_only=use_checked||ui.get_timbre_visible()||ui.get_ai_batch_searching()||c.window_coverage.lock().unwrap().is_none();
-   let visible=if picked.is_none(){
+   let visible=if op!=20{
     c.records.lock().unwrap().iter().filter(|f|!use_checked||checked.contains(&f.id)).cloned().collect::<Vec<_>>()
    }else{Vec::new()};
-   if picked.is_none()&&visible.is_empty(){info(ui,"当前筛选结果为空");return}
+   if op!=20&&visible.is_empty(){info(ui,"当前筛选结果为空");return}
    self.stop();ui.set_pass_cursor(-1.);self.refresh=None;self.approved=false;self.export=None;
    let(tx,rx)=mpsc::channel();self.pending=Some(rx);ui.set_who_running(true);
-   info(ui,if op==20{"正在生成选中片段…"}else if use_checked{"正在从多选素材中生成…"}else{"正在从筛选结果中生成…"});
+   info(ui,if op==20{"正在生成选中片段…"}else if op==31{"正在为选中片段匹配筛选素材…"}else if use_checked{"正在从多选素材中生成…"}else{"正在从筛选结果中生成…"});
    std::thread::spawn(move||{
     let result=(||->Result<Done,String>{
      let mut pool=Vec::new();
      let random=uuid::Uuid::new_v4().as_u128();
-     let (path,id,a,b)=if let Some(p)=picked{p}else{
-      let mut rows=visible;
+     let mut rows=visible;
+     if op!=20{
       if !visible_only{
        req.cursor=None;req.page=None;req.offset=0;req.limit=64;req.filters.wav_only=true;
        let page=provider.search(&req).map_err(|e|e.to_string())?;
@@ -584,6 +689,8 @@ impl Session{
       }
       rows.retain(|f|!f.missing&&f.duration>0.&&Path::new(&f.file_path).extension().is_some_and(|e|e.eq_ignore_ascii_case("wav")||e.eq_ignore_ascii_case("bwf")));
       pool=rows.iter().map(|f|PathBuf::from(&f.file_path)).collect();
+     }
+     let (path,id,a,b)=if let Some(p)=picked{p}else{
       if rows.len()>1{rows.retain(|f|f.id!=previous);}
       if rows.is_empty(){return Err("抽取范围内没有可用 WAV，请筛选 WAV 或使用选中生成".into())}
       let f=&rows[(random>>64) as usize%rows.len()];
@@ -592,7 +699,8 @@ impl Session{
      if b<=a{return Err("片段为空".into())}
      let fx=Fx{path:path.clone(),track:2,..Default::default()};
      match source(fx,a,b,1,id)?{Done::Loaded(audio,_,p,id)=>{
-      let parts=quick_parts(&audio,&path,pool,folder.as_deref(),random as usize)?;
+      let parts=quick_parts(&audio,&path,pool,folder.as_deref(),random as usize,previous_hit.as_deref(),keep_hit)?;
+      if op==31&&parts.is_empty(){return Err("筛选范围内没有合适的配层 WAV，请扩大范围或改用选中生成".into())}
       let _=p;
       Ok(Done::Quick(audio,path,id,generation,parts))
      },_=>unreachable!()}
@@ -601,7 +709,7 @@ impl Session{
    });
    return
   }
-  if matches!(op,7|8)&&!self.started{info(ui,"请先用选中音效或筛选结果生成");return}
+  if matches!(op,7|8|9)&&!self.started{info(ui,"请先用选中音效或筛选结果生成");return}
  }
  if matches!(op,0|16|17) && ui.get_who_follow(){
  self.stop();self.approved=false;self.wait=Some(Instant::now());ui.set_who_running(true);
@@ -609,7 +717,8 @@ impl Session{
  info(ui,"正在读取选中的 WAV 或波形选区…");return
  }
  if self.wait.is_some() && matches!(op,7|8){return}
- let mut cmd=op;
+ let send_to_reaper=op==9&&ui.get_who_simple()&&self.export.is_none();
+ let mut cmd=if send_to_reaper{8}else{op};
  if op<=3{
  let req=self.draw(ui,op,x,y);
  if op==0 {ui.set_who_running(self.pending.is_some());}
@@ -637,8 +746,7 @@ impl Session{
  if matches!(cmd,9|12|13|15){
  let Some(dir)=&self.export else{info(ui,"请先导出分轨");return};
  if cmd==15{let _=std::process::Command::new("explorer.exe").arg(dir).spawn();return}
- if cmd==9{let exe=Path::new(r"C:\Program Files\REAPER (x64)\reaper.exe");
- if std::process::Command::new(exe).arg("-newtab").arg(dir.join("Whoosh.rpp")).spawn().is_err(){info(ui,"请从 「打开目录」 打开 Whoosh.rpp");}return}
+ if cmd==9{open_project(ui,dir);return}
  let mut paths=if cmd==12{vec![dir.join("01_Mix.wav")]}else{
  std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e|e.path()).filter(|p|p.file_name().is_some_and(|x|x.to_string_lossy().starts_with("01_")&&x!="01_Mix.wav"&&x.to_string_lossy().ends_with(".wav"))).collect::<Vec<_>>()};
  paths.sort();if !paths.is_empty(){let _=audiolib_windows::drag_files(&paths);crate::window_repaint::finish_native_drag(ui.window());}return
@@ -669,18 +777,24 @@ impl Session{
  self.following=cmd==18;self.approved=false;info(ui,"正在准备所选片段…");
  std::thread::spawn(move||{let _=tx.send(source(fx,a,b,j,id));});
  }else if cmd==7||cmd==8{
- let preview=cmd==7;let job=Snapshot(unsafe{if ui.get_who_simple(){okw_quick(self.s,preview as i32,ui.get_pass_pitch(),ui.get_pass_pan(),ui.get_pass_speed(),ui.get_pass_impact(),ui.get_pass_size(),ui.get_pass_offset(),self.quick_mask,ui.get_pass_motion())}else{okw_snapshot(self.s,preview as i32)}});
+ let preview=cmd==7;
+ // A direct send can become an export while the previous slider change
+ // is still waiting for its preview. This snapshot already includes it.
+ if !preview{self.refresh=None;self.stale_export=false;}
+ let job=Snapshot(unsafe{if ui.get_who_simple(){okw_quick(self.s,preview as i32,ui.get_pass_pitch(),ui.get_pass_pan(),ui.get_pass_speed(),ui.get_pass_impact(),ui.get_pass_size(),ui.get_pass_offset(),self.quick_mask,ui.get_pass_motion(),ui.get_pass_duck())}else{okw_snapshot(self.s,preview as i32)}});
  if job.0==0{info(ui,"请启用至少一层，并检查 WAV / Grain 层是否已加载");return}
  if preview{self.stop();ui.set_pass_cursor(-1.);c.command(AudioCommand::Pause);}
+ let solo=if preview&&ui.get_who_simple(){ui.get_pass_solo()}else{0};
+ let cached=if preview&&ui.get_who_simple(){self.stems.clone()}else{None};
  let ticket=MIX_JOB.load(Ordering::SeqCst);let gain=ui.get_volume().clamp(0.,1.);
  info(ui,if preview{"正在生成试听…"}else{"后台导出 WAV、分轨和 REAPER 工程…"});
- std::thread::spawn(move||{let _=tx.send(generate(job,preview,gain,ticket));});
+ std::thread::spawn(move||{let _=tx.send(generate(job,preview,gain,ticket,solo,cached,send_to_reaper));});
  }else{return}
  self.pending=Some(rx);ui.set_who_running(true);
  }
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
- let make_session=||std::cell::RefCell::new(Session{quick_mask:0,impact_dir:None,matching:None,s:0,discard:false,pending:None,cache:None,playing:None,export:None,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
+ let make_session=||std::cell::RefCell::new(Session{takes:Default::default(),previews:Default::default(),active:0,stems:None,hit_id:0,quick_mask:0,impact_dir:None,matching:None,s:0,discard:false,pending:None,cache:None,playing:None,export:None,stale_export:false,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
  let session=make_session();let simple=make_session();
  ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){let current=if ui.get_who_simple(){&simple}else{&session};if let Ok(mut s)=current.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
 }

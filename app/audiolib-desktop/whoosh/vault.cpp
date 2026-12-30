@@ -80,6 +80,7 @@ bool readExtra(FILE*f,Pools&pool){
 }
 
 struct Studio {
+ whoosh_print::QuickMix quick;
  bool autoLayers=true,needsLayers=false;uint64_t layerRevision=1;array<bool,8> matched{},assigned{};
  whoosh_print::Guide guide;
  wstring guideLabel,guideError;
@@ -155,12 +156,13 @@ struct Studio {
  for(int j=0;j<8;j++){auto a=readwav(b.path[j]);if(*b.path[j]&&!a)missing++;setAudio(j,a,b.path[j]);put(adv(j,CURRENT),b.p[adv(j,CURRENT)]);}
  for(int j:{0,2,3,4,5,6,7})if(media[1]&&wcscmp(bank.path[j],bank.path[1])==0)media[j]=media[1];
  notice=missing?L"Missing WAV files. Select the marked layer and reload.":L"Session restored";return true;}
- void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={},whoosh_print::Guide reference={},unsigned matchedMask=0,bool mixOnly=false,double balance=0.,double impactAmount=-1.,int mode=-1,double movement=1.){
+ void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={},whoosh_print::Guide reference={},unsigned matchedMask=0,bool mixOnly=false,double balance=0.,double impactAmount=-1.,int mode=-1,double movement=1.,const whoosh_print::QuickMix* quick=nullptr){
  try{
  bool ok=true;
  const bool accents=whoosh_print::accentsEnabled(v);
  const bool multi=whoosh_print::layered(v);
- FILE*r=mixOnly?nullptr:_wfopen((dir+L"\\Whoosh.rpp").c_str(),L"wbx");if(!mixOnly&&!r){progress=-2;return;}
+ const bool quickProject=quick&&!mixOnly;
+ FILE*r=(mixOnly||quickProject)?nullptr:_wfopen((dir+L"\\Whoosh.rpp").c_str(),L"wbx");if(!mixOnly&&!quickProject&&!r){progress=-2;return;}
  if(r)fprintf(r,"<REAPER_PROJECT 0.1 \"7.45/win64\" 0\n SAMPLERATE 48000 0 0\n");
  const auto&laneIds=whoosh_print::layerIds;
  auto printVoice=[&](int j){return (!multi||j==1)&&whoosh_print::audible(v,j);};
@@ -206,7 +208,25 @@ struct Studio {
   for(int j=0;j<8;j++)if(!tracks[j].empty())tracks[j][n]=stems[j];
  }
  whoosh_print::Accents extra;
- if(ok)whoosh_print::finish(tracks,pv,accents?&extra:nullptr,reference,sources[1].get(),&sources,matchedMask,balance,impactAmount,mode,movement);
+ if(ok)whoosh_print::finish(tracks,pv,accents?&extra:nullptr,reference,sources[1].get(),&sources,matchedMask,balance,impactAmount,mode,movement,quick);
+ if(ok&&quickProject){
+  auto curve=mode==2?whoosh_print::reaperDuck(tracks[1],extra,pv,quick->duckDb):whoosh_print::DuckCurve{};
+  auto project=_wfopen((dir+L"\\Whoosh.rpp").c_str(),L"wbx");
+  if(!project){progress=-2;return;}
+  fprintf(project,"<REAPER_PROJECT 0.1 \"7.45/win64\" 0\n SAMPLERATE 48000 0 0\n");
+  whoosh_print::writeQuickRpp(project,pv,mode,curve,z.total);
+  fprintf(project,">\n");
+  ok=!ferror(project);
+  if(fclose(project))ok=false;
+ }
+ // Solo is a monitor tap after mastering, never an alternative synthesis.
+ if(ok&&quick&&mixOnly&&mode==2){
+  for(bool hits:{false,true}){
+   Writer bus;
+   if(!bus.open(prefix+(hits?L"SoloImpact.wav":L"SoloWhoosh.wav"),z.total)||
+      !bus.writeTrack(whoosh_print::soloBus(tracks[1],extra,pv,hits))||!bus.close()){ok=false;break;}
+  }
+ }
  if(accents&&!mixOnly)for(int k=0;k<(multi?7:3)&&ok;k++){
   if(!printExtra(k))continue;
   Writer layer;string nm=names[k];
@@ -694,7 +714,7 @@ void Studio::draw(HDC h,int mx,int my,bool click){
 
 }
 
-struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;whoosh_print::Guide guide;unsigned matchedMask=0;bool mixOnly=false;double balance=0.,impactAmount=-1.;int mode=-1;double movement=1.;};
+struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;whoosh_print::Guide guide;unsigned matchedMask=0;bool mixOnly=false;double balance=0.,impactAmount=-1.;int mode=-1;double movement=1.;whoosh_print::QuickMix quick;};
 extern "C" {
 Studio* okw_new(){try{return new Studio;}catch(...){return nullptr;}}
 void okw_free(Studio*s){delete s;}
@@ -799,12 +819,18 @@ Job* okw_snapshot(Studio*s,int preview){
  }catch(...){return nullptr;}}
 // Build an isolated automatic pass from just the chosen material.
 // Never consult the advanced sample pools or global layer matcher.
-Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int size=55,int offset=0,unsigned mask=0,int motion=100){
+void okw_strike_source(Studio*s,int j,Audio* audio){
+ if(j==1)s->quick=whoosh_print::QuickMix{};
+ s->quick.strike[j]=*audio;
+ s->quick.mask|=1u<<j;
+}
+Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int size=55,int offset=0,unsigned mask=0,int motion=100,int duck=4){
  try{
   if(!s||!s->media[1])return nullptr;
   Studio u;u.autoLayers=false;
   okw_put(&u,&s->media[1],1,s->bank.path[1]);
   u.powerPass();
+  u.put(FXOFF,1); // Quick presets generate sources. Mix processing belongs in REAPER.
   u.put(TIME,1200);u.put(SPEEDP,clamp(speed,50,200));
   u.put(SYNCBEAT,0);u.put(SYNCFRAME,0);
   impact=clamp(impact,0,100);
@@ -818,8 +844,8 @@ Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int s
    u.put(FADEINP,1);u.put(FADEOUTP,9);
   }
   u.put(MASS,clamp(size,0,100));
-  u.put(IMPACTSHIFT,100.*clamp(offset,-150,150)/lengthMs(u.snap()));
-  u.put(DUCK,amount*(4.+8.*amount));u.put(RECOVER,42.+114.*amount);
+  u.put(IMPACTSHIFT,100.*clamp(offset,quickOffsetMin(motion,speed),150)/lengthMs(u.snap()));
+  u.put(DUCK,0);u.put(RECOVER,42.+114.*amount);
   u.put(BALANCE,amount==0?50:25.+44.*amount);
   u.put(WEIGHT,30.+43.*amount);u.put(SHARP,34.+31.*amount);
   u.put(DEPTH,64);u.put(INERTIA,12.+size*.17);
@@ -837,21 +863,24 @@ Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int s
     if(impact>0)u.put(at(j,VOL),u.par[at(j,VOL)]+14.*log10(clamp(impact,1,100)/50.)+(j==6?2.:j==5?-1.:0.));
    }
   }
-  if(mode==0)for(int j:{0,2,3})if(!(mask&(1u<<j)))u.put(at(j,MUTE),1);
+  // A one-source automatic Hybrid shares its flight with Clean. Do not
+  // create empty AirRip/Texture/Wake tracks in the exported project.
+  if(mode==0||(mode==2&&!(mask&0xf0u)))
+   for(int j:{0,2,3})if(!(mask&(1u<<j)))u.put(at(j,MUTE),1);
   if(mode==1){
    for(int j=0;j<8;j++)u.put(at(j,MUTE),j!=6);
   }else if(mode==2&&impact>0){
    for(int j=4;j<8;j++)if(!(mask&(1u<<j)))u.put(at(j,MUTE),j!=6);
   }
   auto job=okw_snapshot(&u,preview);
-  if(job){job->mode=mode;job->movement=movement;}
+  if(job){job->mode=mode;job->movement=movement;job->quick=s->quick;job->quick.duckDb=clamp(duck,0,12);}
   if(job){job->impactAmount=amount;job->balance=clamp(pan,-100,100)*.01;job->count=1;}
   return job;
  }catch(...){return nullptr;}
 }
 float okw_contact(Job*j){return float(clamp((j->v[PASSAT]+(j->mode==0?0.:j->v[IMPACTSHIFT]))*.01,0.,1.));}
 int okw_render(Job*j,const wchar_t*path){
- unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks,j->guide,j->matchedMask,j->mixOnly,j->balance,j->impactAmount,j->mode,j->movement);return temp.progress==100?j->count:0;}catch(...){return 0;}}
+ unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks,j->guide,j->matchedMask,j->mixOnly,j->balance,j->impactAmount,j->mode,j->movement,j->mode>=0?&j->quick:nullptr);return temp.progress==100?j->count:0;}catch(...){return 0;}}
 void okw_dropjob(Job*j){delete j;}
 void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
  for(int j:{0,2,3,4,5,6,7})if(j<4&&!s->assigned[j]&&!s->par[LAYERED]&&s->media[1]&&s->media[j]==s->media[1]&&!s->par[at(j,LOCK)])s->setAudio(j,*a,p);

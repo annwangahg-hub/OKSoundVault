@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-desktop"
-version = "1.0.36"
+version = "1.0.37"
 dependencies = [
  "anyhow",
  "audiolib-ai",

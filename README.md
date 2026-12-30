@@ -2,6 +2,14 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## v1.0.37 · Windows x64
+
+- 在 OKWhoosh 的 Hybrid 模式下，直接拖动波形上的撞击落点。用 Solo Whoosh 和 Solo Impact 分别听两组声音，锁定满意的一组后可单独替换另一组素材。
+- 用「选中 + 筛选配层」为当前选区寻找配层。在同一组素材上切换 A、B、C、D，比较不同的速度和体量。
+- 改善持续共鸣素材的掠过轨迹和立体声稳定性。用篝火录音生成撞击时，突出居中的爆燃起音，保留后续燃烧的质感。
+- 「RPP 避让」将撞击处的掠过音量变化写入 REAPER 工程，可在 REAPER 里继续编辑。试听和 WAV 分轨保持原始层间关系。
+- 可在软件内检查更新。手动安装请退出旧版，完整解压到新目录后运行 OKSoundVault.exe。
+
 ## v1.0.36 · Windows x64
 
 - OKWhoosh 可切换 Clean、Impact 和 Hybrid，独立调节 Motion 和 Impact。Impact 模式增强声音起点和低频冲击。

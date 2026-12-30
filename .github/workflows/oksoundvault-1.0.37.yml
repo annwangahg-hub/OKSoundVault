@@ -1,0 +1,54 @@
+name: Release OKSoundVault 1.0.37
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/oksoundvault-1.0.37.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: oksoundvault-1.0.37
+jobs:
+  windows:
+    if: github.repository == 'annwangahg-hub/OKSoundVault' && github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and check the portable package
+        shell: pwsh
+        run: ./tools/package-1.0.37.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OKSoundVault-1.0.37
+          path: dist/1.0.37/*
+          if-no-files-found: error
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OKSoundVault-1.0.37
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          zip=OKSoundVault-v1.0.37-win-x64-portable.zip
+          sha256sum -c "$zip.sha256"
+          jq -e '.[0].tag_name == "v1.0.37" and .[1].tag_name == "v1.0.36"' OKSoundVault-updates.json
+          for asset in "$zip" "$zip.sha256"; do
+            digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f1)"
+            url="https://github.com/$GH_REPO/releases/download/v1.0.37/$asset"
+            jq -e --arg file "$asset" --arg digest "$digest" --arg url "$url" \
+              '.[0].assets | any(.name == $file and .digest == $digest and .browser_download_url == $url)' OKSoundVault-updates.json
+          done
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.0.36
+          gh release create v1.0.37 --target "$GITHUB_SHA" --title 'OKSoundVault v1.0.37 · Windows x64' --notes-file notes.txt --latest OKSoundVault-* BUILD.txt README.md Whoosh-zh.txt
+          gh release view v1.0.37 --json url,assets

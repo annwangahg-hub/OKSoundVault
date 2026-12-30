@@ -216,13 +216,16 @@ fn render(input:Vec<(Layer,u32,String)>,volume:Option<f32>)->Result<(PathBuf,Opt
  Ok((mix,temp))
 }
 fn send(dir:&Path)->Result<(),String>{
- let file=dir.join("Layers.rpp");
+ open_reaper(&dir.join("Layers.rpp"))
+}
+pub(super) fn open_reaper(file:&Path)->Result<(),String>{
+ if !file.is_file(){return Err("未找到导出的 REAPER 工程".into())}
  let mut candidates=vec![];
  for key in ["ProgramW6432","ProgramFiles","ProgramFiles(x86)"]{
  if let Some(base)=std::env::var_os(key){for sub in ["REAPER (x64)","REAPER"]{candidates.push(PathBuf::from(&base).join(sub).join("reaper.exe"));}}}
  if let Some(base)=std::env::var_os("LOCALAPPDATA"){
- if let Ok(p)=std::fs::read_to_string(PathBuf::from(base).join("AudioLibEdits/REAPER-Dock.txt")){candidates.insert(0,PathBuf::from(p).join("reaper.exe"))}}
- let exe=candidates.into_iter().find(|p|p.is_file()).ok_or("未定位 REAPER，点「打开导出目录」打开 Layers.rpp")?;
+ if let Ok(p)=std::fs::read_to_string(PathBuf::from(base).join("AudioLibEdits/REAPER-Dock.txt")){candidates.insert(0,PathBuf::from(p.trim()).join("reaper.exe"))}}
+ let exe=candidates.into_iter().find(|p|p.is_file()).ok_or("未定位 REAPER，请从导出目录打开 RPP 工程")?;
  std::process::Command::new(exe).arg("-newtab").arg(file).spawn().map(|_|()).map_err(|e|e.to_string())
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
