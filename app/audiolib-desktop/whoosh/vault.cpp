@@ -155,7 +155,7 @@ struct Studio {
  for(int j=0;j<8;j++){auto a=readwav(b.path[j]);if(*b.path[j]&&!a)missing++;setAudio(j,a,b.path[j]);put(adv(j,CURRENT),b.p[adv(j,CURRENT)]);}
  for(int j:{0,2,3,4,5,6,7})if(media[1]&&wcscmp(bank.path[j],bank.path[1])==0)media[j]=media[1];
  notice=missing?L"Missing WAV files. Select the marked layer and reload.":L"Session restored";return true;}
- void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={},whoosh_print::Guide reference={},unsigned matchedMask=0,bool mixOnly=false,double balance=0.,double impactAmount=-1.){
+ void render(wstring dir,int count,Params v,array<Audio,8>a,U randseed,bool micro=false,const Pools&banks={},whoosh_print::Guide reference={},unsigned matchedMask=0,bool mixOnly=false,double balance=0.,double impactAmount=-1.,int mode=-1,double movement=1.){
  try{
  bool ok=true;
  const bool accents=whoosh_print::accentsEnabled(v);
@@ -196,6 +196,7 @@ struct Studio {
  if(multi)for(int j:{0,2,3,4,5,6,7})if(sources[j]==a[1]&&!pv[at(j,LOCK)])sources[j]=sources[1];
  const bool softPass=multi&&pv[ADAPT]&&!pv[SOLO]&&!pv[at(1,LOCK)]&&
   pv[at(4,MUTE)]&&pv[at(5,MUTE)]&&pv[at(6,MUTE)]&&pv[at(7,MUTE)];
+ if(impactAmount>=0){routes[FADEINP]=0;routes[FADEOUTP]=0;}
  Voice z;z.start(routes,sources,48000,1,softPass);if(i&&micro)z.prepareBatch(randseed);Writer w[9];wstring prefix=dir+L"\\"+(i<9?L"0":L"")+to_wstring(i+1)+L"_";
  for(int j=0;j<9;j++)if(j==8||(!mixOnly&&printVoice(j))){
  string nm=j==8?"Mix":slots[j];if(!w[j].open(prefix+wstring(nm.begin(),nm.end())+L".wav",z.total))ok=false;}
@@ -206,7 +207,7 @@ struct Studio {
   for(int j=0;j<8;j++)if(!tracks[j].empty())tracks[j][n]=stems[j];
  }
  whoosh_print::Accents extra;
- if(ok)whoosh_print::finish(tracks,pv,accents?&extra:nullptr,reference,sources[1].get(),&sources,matchedMask,balance,impactAmount);
+ if(ok)whoosh_print::finish(tracks,pv,accents?&extra:nullptr,reference,sources[1].get(),&sources,matchedMask,balance,impactAmount,mode,movement);
  if(accents&&!mixOnly)for(int k=0;k<(multi?7:3)&&ok;k++){
   if(!printExtra(k))continue;
   Writer layer;string nm=names[k];
@@ -694,7 +695,7 @@ void Studio::draw(HDC h,int mx,int my,bool click){
 
 }
 
-struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;whoosh_print::Guide guide;unsigned matchedMask=0;bool mixOnly=false;double balance=0.,impactAmount=-1.;};
+struct Job{Params v;array<Audio,8>a;U seed;int count;bool micro;Pools banks;whoosh_print::Guide guide;unsigned matchedMask=0;bool mixOnly=false;double balance=0.,impactAmount=-1.;int mode=-1;double movement=1.;};
 extern "C" {
 Studio* okw_new(){try{return new Studio;}catch(...){return nullptr;}}
 void okw_free(Studio*s){delete s;}
@@ -730,6 +731,39 @@ bool okw_timbre(Audio*a,double*out){
  if(!(total>1e-12)||!std::isfinite(total))return false;
  for(int k=0;k<4;k++)out[k]=sqrt(e[k]/total);
  out[4]=sqrt(all/(peak*blocks));return true;
+}
+// Measure attack concentration, release and short-term energy variation on the original mid/side signal.
+bool okw_profile(Audio*a,double*out){
+ if(!a||!*a||!out||!okw_timbre(a,out))return false;
+ const auto&w=**a;int n=int(w.v.size()),step=max(1,w.hz/100);
+ if(n<step*3||n>w.hz*30)return false;
+ double sum=0,peak=0,flux=0,last=0,fast=0;int pos=0;
+ for(int i=0;i<n;i+=step){
+  double e=0;
+  for(int k=i;k<min(n,i+step);k++)e+=w.energyAt(k);
+  e/=step;if(e>peak){peak=e;pos=i;}
+  sum+=e;flux+=max(0.,e-last);last=e;
+ }
+ if(!(peak>1e-9))return false;
+ double tail=0;
+ for(int k=0;k<n;k++){
+  if(k>=pos+w.hz/8)tail+=w.energyAt(k);
+  if(abs(k-pos)<w.hz/28)fast+=w.energyAt(k);
+ }
+ out[5]=double(n)/w.hz;out[6]=fast/(sum*step);out[7]=tail/(sum*step);out[8]=flux/sum;
+ return true;
+}
+int okw_listen(Audio*a,short*pcm,int capacity,int*rate,double gain){
+ if(!a||!*a||!pcm||!rate)return 0;
+ const auto&w=**a;*rate=w.hz;
+ int n=min(int(w.v.size()),capacity);
+ for(int i=0;i<n;i++){
+  double side=w.side.empty()?0.:w.side[i];
+  double g=gain*min(1.,(n-1-i)/(.004*w.hz));
+  pcm[2*i]=short(32767*clamp((w.v[i]-side)*g,-1.,1.));
+  pcm[2*i+1]=short(32767*clamp((w.v[i]+side)*g,-1.,1.));
+ }
+ return n;
 }
 bool okw_body_timbre(Studio*s,double*out){return s&&okw_timbre(&s->media[1],out);}
 double okw_contact_score(Audio*a,int j){
@@ -799,42 +833,67 @@ Job* okw_snapshot(Studio*s,int preview){
  }catch(...){return nullptr;}}
 // Build an isolated automatic pass from just the chosen material.
 // Never consult the advanced sample pools or global layer matcher.
-Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int size=55,int offset=0,unsigned mask=0){
+Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int size=55,int offset=0,unsigned mask=0,int motion=100){
  try{
   if(!s||!s->media[1])return nullptr;
   Studio u;u.autoLayers=false;
   okw_put(&u,&s->media[1],1,s->bank.path[1]);
   u.powerPass();
-  u.put(TIME,1200);u.put(SPEEDP,clamp(speed,50,200));
+  // Measure the input independently of the Impact level, keeping the pass fixed across A/B.
+  double tone[5]={};okw_timbre(&s->media[1],tone);
+  double density=clamp(tone[4],0.,1.), mass=clamp(size,0,100)*.01;
+  u.put(TIME,1820.+600.*mass+560.*density);
+  u.put(PASSAT,49.-4.*density-3.*mass);
+  u.put(FADEINP,30);u.put(FADEOUTP,34);u.put(SPEEDP,clamp(speed,50,200));
   u.put(SYNCBEAT,0);u.put(SYNCFRAME,0);
+  impact=clamp(impact,0,100);
+  double movement=clamp(motion,0,100)*.01;
+  if(!impact&&!movement)movement=.01;
+  int mode=!impact?0:!movement?1:2;
+  // Move the contact towards the beginning as the approach disappears.
+  u.put(PASSAT,18.+(49.-4.*density-3.*mass-18.)*movement);
   double amount=clamp(impact,0,100)*.01;
+  if(mode==1){
+   u.put(PASSAT,18.);
+   u.put(FADEINP,1);u.put(FADEOUTP,9);
+  }
   u.put(MASS,clamp(size,0,100));
   u.put(IMPACTSHIFT,100.*clamp(offset,-150,150)/lengthMs(u.snap()));
-  u.put(DUCK,amount*(4.+8.*amount));u.put(RECOVER,42.+114.*amount);
-  u.put(BALANCE,amount==0?50:25.+44.*amount);
-  u.put(WEIGHT,30.+43.*amount);u.put(SHARP,34.+31.*amount);
+  u.put(DUCK,amount>0?2.4+1.2*(1.-density):0.);u.put(RECOVER,64.+36.*density);
+  u.put(BALANCE,50);
+  u.put(WEIGHT,39.+22.*mass);u.put(SHARP,42.+10.*(1.-density));
   u.put(DEPTH,64);u.put(INERTIA,12.+size*.17);
   u.put(FIRST,3);u.put(BLEND,1);u.put(CYCLES,1.);
   u.put(at(1,SWEEP),-3.-size*.047);
   for(int j:{0,2,3,4,5,6,7}){
    if((mask&(1u<<j))&&s->media[j]){
     u.setAudio(j,s->media[j],s->bank.path[j]);u.matched[j]=true;
-   }else if(mask&(j<4?0xdu:0xf0u))u.put(at(j,MUTE),1);
+   }else if((mask>>31)||(mask&(j<4?0xdu:0xf0u)))u.put(at(j,MUTE),1);
   }
   for(int j=0;j<8;j++){
    u.put(at(j,KEY),clamp(u.par[at(j,KEY)]+clamp(pitch,-12,12),-24.,24.));
    if(j>=4){
     if(impact<=0)u.put(at(j,MUTE),1);
-    if(impact>0)u.put(at(j,VOL),u.par[at(j,VOL)]+14.*log10(clamp(impact,1,100)/50.)+(j==6?2.:j==5?-1.:0.));
+    if(impact>0)u.put(at(j,VOL),u.par[at(j,VOL)]+(impact<50?17.:8.)*log10(clamp(impact,1,100)/50.)+(j==6?2.:j==5?-1.:0.));
    }
   }
+  if(mode==0)for(int j:{0,2,3})if(!(mask&(1u<<j)))u.put(at(j,MUTE),1);
+  if(mode==1){
+   for(int j=0;j<8;j++)u.put(at(j,MUTE),j!=6);
+  }else if(mode==2&&impact>0){
+   for(int j=4;j<8;j++)if(!(mask&(1u<<j)))u.put(at(j,MUTE),j!=6);
+  }
   auto job=okw_snapshot(&u,preview);
+  if(job){job->mode=mode;job->movement=movement;}
   if(job){job->impactAmount=amount;job->balance=clamp(pan,-100,100)*.01;job->count=1;}
   return job;
  }catch(...){return nullptr;}
 }
+void okw_fades(Job*j,int attack,int release){
+ if(j){j->v[FADEINP]=min(double(clamp(attack,1,49)),max(1.,j->v[PASSAT]+j->v[IMPACTSHIFT]-1.));j->v[FADEOUTP]=clamp(release,1,49);}
+}
 int okw_render(Job*j,const wchar_t*path){
- unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks,j->guide,j->matchedMask,j->mixOnly,j->balance,j->impactAmount);return temp.progress==100?j->count:0;}catch(...){return 0;}}
+ unique_ptr<Job> ref(j);try{Studio temp;temp.render(path,j->count,j->v,j->a,j->seed,j->micro,j->banks,j->guide,j->matchedMask,j->mixOnly,j->balance,j->impactAmount,j->mode,j->movement);return temp.progress==100?j->count:0;}catch(...){return 0;}}
 void okw_dropjob(Job*j){delete j;}
 void okw_follow(Studio*s,Audio*a,const wchar_t*p,int first){
  for(int j:{0,2,3,4,5,6,7})if(j<4&&!s->assigned[j]&&!s->par[LAYERED]&&s->media[1]&&s->media[j]==s->media[1]&&!s->par[at(j,LOCK)])s->setAudio(j,*a,p);

@@ -3858,7 +3858,7 @@ mod tests {
         worker.output = Some(output);
         for command in [
             AudioCommand::Seek(f64::NAN),
-            AudioCommand::SetVolume(1.1),
+            AudioCommand::SetVolume(4.0), // Above the +12 dB preview gain limit.
             AudioCommand::Configure(PlaybackConfig {
                 buffer_frames: 65537,
                 ..Default::default()

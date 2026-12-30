@@ -2812,13 +2812,13 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
   // Expand only the late impact sides. Keep the dry centre and sub onset.
   for(int j=4;j<8;j++)if(audible(v,j)){
    int hit=center+int(n*(v[at(j,POS)]-50+v[IMPACTSHIFT])*.01);
-   double decay=115.+210.*impulse+65.*mass;
+   double decay=235.+90.*mass+32.*sustain;
    auto& x=*lane[j];
    for(int i=max(0,hit-480);i<n;i++){
     double ms=(i-hit)/48.;
     double attack=exp(-pow((ms-(j==6?10.:4.))/(j==4?9.:25.),2));
     double release=sat(ms/87.)*exp(-max(0.,ms-118.)/decay);
-    double gain=1.+(impulse-.5)*((j==6?1.16:.52)*attack+(j==5?.98:.63)*release);
+    double gain=1.+(impulse-.5)*((j==6?.32:.18)*attack+(j==5?.64:.36)*release);
     auto& f=x[i];scale(f,gain);
     double side=(f.l-f.r)*.5*abs(width)*release*(j==5?.06:.35);
     f.l+=side;f.r-=side;
@@ -2827,9 +2827,267 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
  }
  if(v[ADAPT]&&!v[SOLO]&&!audible(v,4)&&!audible(v,5)&&!audible(v,6)&&!audible(v,7))
   broadPass(lane,v,center);
+ // Quick pass only. Recover the shoulders using each stem's own energy.
+ if(impulse>=0&&n>4096){
+  int hit=clamp(center+int(n*v[IMPACTSHIFT]*.01),0,n-1);
+  double size=sat(v[MASS]*.01),stretch=clamp(n/84000.,.55,1.5);
+  for(int j=0;j<8;j++){
+   if(!audible(v,j)||!lane[j]||int(lane[j]->size())!=n)continue;
+   auto& x=*lane[j];
+   if(j<4){
+    for(int i=0;i<n;i++){
+     double t=(i-center)/(48000.*stretch);
+     double shoulder=1.-exp(-t*t/.018);
+     scale(x[i],1.+shoulder*(t<0?1.45:1.85));
+    }
+   }
+   if(j==1||j==2){
+    // Diffuse the receding texture with decorrelated delays, using only original material.
+    auto air=bandBase(x,j==1?980.:2480.);
+    auto bass=bandBase(air,110.);
+    const int delay[]={2311,3671,4561,5987,7517,8783,10453,11939};
+    for(int i=center;i<n;i++){
+     double t=(i-center)/48000.;
+     double send=.15*sat((t-.065)/.25)*sat((1.05-t)/.4);
+     for(int k=0;k<8;k++){
+      int b=i-delay[k];if(b<0)continue;
+      double a=send*(k%3==0?-.92:1.);
+      x[i].l+=a*(air[b].l-bass[b].l);
+      x[i].r+=a*(air[b].r-bass[b].r);
+     }
+    }
+   }
+   if(j!=5&&j!=6&&j!=7&&j!=3)continue;
+   // A damped, cross-fed tail excited only by the existing stem. No pitched oscillator.
+   auto low=bandBase(x,j==5?158.:j==6?310.:720.);
+   auto dc=bandBase(low,38.);
+   int start=j==3?center:hit;
+   double sec=clamp(.61+.26*size+.13*sustain-.07*hardness,.40,1.02)*sqrt(stretch);
+   double wet=(j==5?.62:j==6?.44:j==7?.28:.33)*(1.+.25*impulse);
+   int taps[4]={1583,2017,2503,3089};
+   double fb[4];vector<double> ring[4];int cursor[4]={};
+   for(int k=0;k<4;k++){
+    int len=taps[k]+j*8+k*int(29*size);
+    ring[k].assign(len,0.);fb[k]=exp(-2.65*len/(48000.*sec));
+   }
+   for(int i=start;i<n;i++){
+    double t=(i-start)/48000.,a[4],sum=0;
+    for(int k=0;k<4;k++){a[k]=ring[k][cursor[k]];sum+=a[k];}
+    double l=low[i].l-dc[i].l,r=low[i].r-dc[i].r;
+    for(int k=0;k<4;k++){
+     ring[k][cursor[k]]=(k&1?r:l)*sat((.33-t)/.18)+fb[k]*(.5*sum-a[k]);
+     if(++cursor[k]==int(ring[k].size()))cursor[k]=0;
+    }
+    double bodyGain=(j==5?.62:j==6?.28:.09)*sat(t/.026)*exp(-t/.28);
+    double send=wet*sat(t/.09);
+    x[i].l+=bodyGain*l+send*(.55*a[0]+.45*a[2]+.12*sum);
+    x[i].r+=bodyGain*r+send*(.55*a[1]+.45*a[3]+.12*sum);
+   }
+  }
+ }
+
 }
-void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide guide={},const Sample*src=nullptr,const array<Audio,8>*sources=nullptr,unsigned matchedMask=0,double balance=0.,double impulse=-1.){
+// Quick mode: a dedicated Punch carries its own transient and sustain.
+// Read once at constant pitch. Never gate the passing air with this layer.
+Track naturalPunch(const Sample&w,const Params&v,int n){
+ int count=int(w.v.size());
+ if(count<16||w.hz<1||n<64)return {};
+ auto c=probeContact(w,0,count,false,6);
+ if(c.score<0)return {};
+ int hit=clamp(int(n*(v[PASSAT]+v[IMPACTSHIFT]+v[at(6,POS)]-50.)*.01),0,n-1);
+ double rate=w.hz/48000.*exp2(v[at(6,KEY)]/12.);
+ Track x(n);
+ for(int i=max(0,hit-4320);i<n;i++){
+  double pos=c.onset+(i-hit)*rate;
+  if(pos<0)continue;
+  if(pos>=count)break;
+  double side=0,mid=sampleAt(w,pos,rate,0,count,&side);
+  double fade=sat((i-hit+4320)/1440.)*sat((count-pos)/(rate*240.));
+  x[i]={(mid-side)*fade,(mid+side)*fade};
+ }
+ if(peakOf(x)<1.e-7)return {};
+ auto top=bandBase(x,4000.),low=bandBase(x,300.);
+ for(int i=0;i<n;i++){
+  x[i].l+=.12*(top[i].l-low[i].l);
+  x[i].r+=.12*(top[i].r-low[i].r);
+ }
+ return x;
+}
+// Read each selected motion source once. The approach and departure use
+// different time constants, with a continuous source clock across contact.
+// Quick Whoosh: one uninterrupted read per distinct recording.
+// Motion comes from the level contour and stereo balance, never delayed copies.
+bool cleanSweep(Track&body,Accents&out,const Params&v,const array<Audio,8>&src,unsigned mask){
+ int n=int(body.size()),center=int(n*v[PASSAT]*.01);
+ if(n<64||!src[1])return false;
+ for(auto&layer:out)layer.assign(n,{});
+ double width=(.15+.085*sat(v[MASS]*.01))*100./max(1.,v[SPEEDP]);
+ for(int j:{1,0,2,3}){
+  if(!audible(v,j)||!src[j]||(j!=1&&!(mask&(1u<<j))))continue;
+  if(j!=1&&src[j]==src[1])continue;
+  const auto&w=*src[j];int count=int(w.v.size());
+  if(count<16||w.hz<1)continue;
+  double step=w.hz/48000.*exp2((v[at(j,KEY)]-(j==0?3.:j==3?-4.:0.))/12.);
+  int span=min(count,max(1,int(.060*w.hz))),anchor=0;
+  double e=0,best=0;
+  for(int i=0;i<count;i++){
+   e+=w.energyAt(i);if(i>=span)e-=w.energyAt(i-span);
+   if(i<span-1)continue;
+   double score=e*(1.-.38*abs((i-.5*span)/count-w.focus));
+   if(score>best){best=score;anchor=i-span/2;}
+  }
+  Track x(n);
+  for(int i=0;i<n;i++){
+   double t=(i-center)/48000.-(j==3?.58*width:0.);
+   double pos=anchor+t*48000.*step;
+   if(pos<0||pos>=count)continue;
+   double side=0,mid=sampleAt(w,pos,step,0,count,&side);
+   double fade=sat(min(pos,count-pos)/min(.025*w.hz,.12*count));
+   double u=t/(width*(t<0?.88:1.48)),gain=fade*exp(-.5*u*u);
+   x[i]={(mid-side)*gain,(mid+side)*gain};
+  }
+  auto low=bandBase(x,j==0?410.:220.);
+  double lr=0,power=0;
+  for(auto f:low){lr+=2*f.l*f.r;power+=f.l*f.l+f.r*f.r;}
+  double bias=.72*sat(-lr/max(power,1.e-14));
+  for(int i=0;i<n;i++){
+   auto f=x[i],b=low[i];
+   double m=.5*(f.l+f.r)+bias*.5*(b.l-b.r);
+   double s=.28*(f.r-f.l-b.r+b.l);
+   // Keep airflow continuous, focus the crest over a single short pass.
+   double phase=(i-center)/(48000.*width);
+   double core=exp(-.5*pow(phase/(phase<0?.185:.29),2));
+   double pan=.31*tanh(phase*1.6);
+   double push=1.+(j==3?.18:1.16)*core;
+   m*=push;s*=push;
+   x[i]={(m-s)*sqrt(1.-pan),(m+s)*sqrt(1.+pan)};
+  }
+  double g=min(36.,sqrt((j==1?.027:j==0?.014:.004)/max(1.e-15,maxEnergy(x))));
+  for(auto&f:x)scale(f,g);
+  if(j==1)body=std::move(x);else out[j==0?0:j]=std::move(x);
+ }
+ return peakOf(body)>1.e-8;
+}
+Track motionStrike(const array<Audio,8>&src,const Params&v,unsigned mask,int n,double amount,bool steady){
+ Track sum(n);
+ double speed=clamp(v[SPEEDP]*.01,.5,2.);
+ double size=sat(v[MASS]*.01);
+ int hit=clamp(int(n*(v[PASSAT]+v[IMPACTSHIFT])*.01),0,n-1);
+ double sustain=(.155+.19*size)*pow(speed,-.88);
+ if(steady)sustain*=1.65;
+ int start=max(0,hit-int(4800/speed)),stop=min(n,hit+int(48000*5*sustain));
+ double weights[]={.64,1.,.59,.48};
+ for(int j:{1,0,2,3}){
+  if(!src[j]||(j!=1&&(!(mask&(1u<<j))||src[j]==src[1])))continue;
+  const auto&w=*src[j];int count=int(w.v.size());
+  if(count<16||w.hz<1)continue;
+  double step=(w.hz/48000.)*exp2(v[at(j,KEY)]/12.);
+  // Find a full-bodied region, retaining enough material on both sides.
+  int hop=max(1,w.hz/100),span=min(count,max(8,int(.11*48000*step)));
+  int pivot=0;double best=0,energy=0;
+  for(int i=0;i<count;i++){
+   energy+=w.energyAt(i);
+   if(i>=span)energy-=w.energyAt(i-span);
+   if(i+1<span||((i+1-span)%hop&&i!=count-1))continue;
+   double score=energy*(1.-.22*abs((i-.5*span)/count-w.focus));
+   if(score>best){best=score;pivot=i+1-span+span/5;}
+  }
+  if(best<1.e-12)continue;
+  Track lane(n);
+  double fall=(.035+.026*size)/speed;
+  double excursion=steady?0.:.18+.47*amount;
+  auto clock=[&](double t){
+   double k=t<0?.012/speed:fall;
+   return (.91*t+excursion*k*(t<0?expm1(t/k):-expm1(-t/k)))*48000*step;
+  };
+  double pos=pivot+clock((start-hit)/48000.);
+  for(int i=start;i<stop;i++){
+   double t=(i-hit)/48000.,next=pivot+clock(t+1./48000.);
+   if(pos>=0&&pos<count){
+    double side=0,mid=sampleAt(w,pos,next-pos,0,count,&side);
+    double edge=sat(min(pos,count-pos)/(min(.004*step*48000.,count*.09)));
+    double env=t<0?exp(t*speed/(.005+.006*(1.-amount))):
+     exp(-max(0.,t-.042/speed)/sustain);
+    if(steady){
+     double attack=.0014+.001*(1.-amount);
+     env=t<0?exp(t/attack):exp(-max(0.,t-.156/speed)/sustain);
+    }
+    double blend=steady?1.:1.+.21*sin(j*1.86+t*speed*9.);
+    double gain=env*edge*blend*sat(min(i-start,stop-1-i)/128.);
+    lane[i]={(mid-side)*gain,(mid+side)*gain};
+   }
+   pos=next;
+  }
+  double g=min(24.,weights[j]*sqrt(.012/max(1.e-12,maxEnergy(lane))));
+  for(int i=start;i<stop;i++){sum[i].l+=lane[i].l*g;sum[i].r+=lane[i].r*g;}
+ }
+ // Give sustained noise a defined leading edge without bending its pitch.
+ if(steady){
+  auto smooth=bandBase(sum,1300.);
+  auto chest=bandBase(sum,205.);
+  auto sub=bandBase(sum,42.);
+  for(int i=start;i<stop;i++){
+   auto&f=sum[i];
+   double t=(i-hit)/48000.;
+   double front=exp(-.5*pow((t-.005)/(t<.005?.0038:.015),2));
+   double weight=exp(-.5*pow((t-.060)/(t<.060?.041:.13),2));
+   double crack=front*(.78+amount);
+   double onset=exp(-.5*pow((t-.008)/(t<.008?.006:.021),2));
+   scale(f,1.+onset*(.47+.48*amount));
+   scale(smooth[i],1.+onset*(.47+.48*amount));
+   f.l+=crack*(f.l-smooth[i].l)+.46*weight*(chest[i].l-sub[i].l);
+   f.r+=crack*(f.r-smooth[i].r)+.46*weight*(chest[i].r-sub[i].r);
+  }
+ }
+ // Mild mid scoop, linked soft saturation and slow-attack compression.
+ auto lo=bandBase(sum,280.),hi=bandBase(sum,3000.);
+ double envelope=0,drive=1.25+1.65*amount;
+ for(int i=start;i<stop;i++){
+  Frame&f=sum[i];f.l-=.13*(hi[i].l-lo[i].l);f.r-=.13*(hi[i].r-lo[i].r);
+  double pk=max(abs(f.l),abs(f.r));
+  envelope+=(pk-envelope)*(pk>envelope?.0011:.00021);
+  double comp=pow(.12/max(.12,envelope),steady?.26:.53);
+  double z=pk*drive*(steady?.62:1.);
+  scale(f,comp*(z>1.e-9?tanh(z)/z:1.));
+ }
+ return sum;
+}
+// Near the Impact endpoint, preserve the selected recording's hold.
+// Without a separate Punch, recover only the existing sustained material.
+Track heldContact(const array<Audio,8>&sources,const Params&v,unsigned mask,int n,double amount){
+ auto x=motionStrike(sources,v,mask,n,amount,true);
+ double energy=maxEnergy(x);
+ if((mask&64u)&&sources[6]&&sources[6]!=sources[1]&&!v[at(6,LOCK)]){
+  auto hit=naturalPunch(*sources[6],v,n);
+  if(!hit.empty()){
+   double g=.41*sqrt(maxEnergy(hit)/max(1.e-14,energy));
+   for(int i=0;i<n;i++){
+    hit[i].l+=g*x[i].l;hit[i].r+=g*x[i].r;
+   }
+   x=std::move(hit);
+  }
+ }
+ int anchor=clamp(int(n*(v[PASSAT]+v[IMPACTSHIFT])*.01),0,n-1);
+ auto power=[&](int a,int b){
+  int first=min(n,anchor+a*48),last=min(n,anchor+b*48);
+  double p=0.;
+  for(int i=first;i<last;i++)p+=x[i].l*x[i].l+x[i].r*x[i].r;
+  return p/max(1,last-first);
+ };
+ double head=power(0,50),hold=power(80,240);
+ if(hold>head*.012&&head>1.e-12){
+  double lift=clamp(sqrt(.73*head/hold)-1.,0.,.92);
+  for(int i=anchor;i<n;i++){
+   double t=(i-anchor)/48000.;
+   double rise=sat((t-.015)/.07);
+   scale(x[i],1.+lift*rise*rise*(3.-2.*rise)*exp(-max(0.,t-.22)/.17));
+  }
+ }
+ return x;
+}
+void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide guide={},const Sample*src=nullptr,const array<Audio,8>*sources=nullptr,unsigned matchedMask=0,double balance=0.,double impulse=-1.,int mode=-1,double movement=1.){
  auto&mix=tracks[8];
+ bool directPunch=false,clean=false;
  double gain=1.,ceiling=min(.87,pow(10.,v[CEILING]/20.));
  for(int j=0;j<8;j++){
   auto&stem=tracks[j];if(stem.empty())continue;
@@ -2845,7 +3103,120 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
   if(j==1&&extra&&accentsEnabled(v)){
    passWidth(stem,v);
    if(guide)matchMotion(stem,*guide,v[CENTERED]!=0,sat((100.-v[CHARACTER])*.02));
-   if(layered(v)&&sources){double level=pow(10.,v[at(1,VOL)]/20.);for(auto&f:stem)scale(f,level);independent(stem,*extra,v,*sources,matchedMask,impulse);}
+   if(layered(v)&&sources){double level=pow(10.,v[at(1,VOL)]/20.);for(auto&f:stem)scale(f,level);
+    Track punch;
+    if(mode!=1&&impulse>0&&(matchedMask&64u)&&audible(v,6)&&!v[at(6,LOCK)]&&
+       (*sources)[6]&&(*sources)[6]!=(*sources)[1])
+     punch=naturalPunch(*(*sources)[6],v,int(stem.size()));
+    if(mode==1||(mode==2&&impulse>0)){
+     auto strike=mode==1?heldContact(*sources,v,matchedMask,int(stem.size()),impulse):motionStrike(*sources,v,matchedMask,int(stem.size()),impulse,false);
+     double energy=maxEnergy(strike);
+     if(energy>1.e-14){
+      if(punch.empty())punch=std::move(strike);
+      else{
+       double blend=.24*sqrt(maxEnergy(punch)/energy);
+       for(size_t i=0;i<punch.size();i++){
+        punch[i].l+=strike[i].l*blend;punch[i].r+=strike[i].r*blend;
+       }
+      }
+     }
+    }
+    // Blend from the stable source attack as Motion leaves zero.
+    double mixMotion=sat(movement*2.);
+    mixMotion*=mixMotion*(3.-2.*mixMotion);
+    // Keep the approved 25% Motion and above unchanged.
+    if(mode==2&&movement<.25&&!punch.empty()){
+     double t=movement*4.;
+     auto held=heldContact(*sources,v,matchedMask,int(stem.size()),impulse);
+     auto dry=motionStrike(*sources,v,matchedMask,int(stem.size()),impulse,true);
+     double g=sqrt(maxEnergy(dry)/max(1.e-14,maxEnergy(held)));
+     double wet=1.-t*t*(3.-2.*t);
+     for(size_t i=0;i<held.size();i++){
+      held[i].l=held[i].l*g*wet+dry[i].l*(1.-wet);
+      held[i].r=held[i].r*g*wet+dry[i].r*(1.-wet);
+     }
+     double match=sqrt(maxEnergy(punch)/max(1.e-14,maxEnergy(held)));
+     for(size_t i=0;i<held.size();i++){
+      punch[i].l=punch[i].l*mixMotion+held[i].l*match*(1.-mixMotion);
+      punch[i].r=punch[i].r*mixMotion+held[i].r*match*(1.-mixMotion);
+     }
+    }else if(mode==2&&mixMotion<1.&&!punch.empty()){
+     auto dryHit=motionStrike(*sources,v,matchedMask,int(stem.size()),impulse,true);
+     double e=maxEnergy(dryHit);
+     if(e>1.e-14){
+      double match=sqrt(maxEnergy(punch)/e);
+      for(size_t i=0;i<punch.size();i++){
+       punch[i].l=punch[i].l*mixMotion+dryHit[i].l*match*(1.-mixMotion);
+       punch[i].r=punch[i].r*mixMotion+dryHit[i].r*match*(1.-mixMotion);
+      }
+     }
+    }
+    if(mode==0)clean=cleanSweep(stem,*extra,v,*sources,matchedMask);
+    if(clean){
+     auto strength=[&](Track&x){
+      if(movement>=1.)return;
+      for(size_t i=0;i<x.size();i++){
+       double u=(double(i)/x.size()-v[PASSAT]*.01)*16.;
+       double crest=exp(-u*u);
+       double mid=.5*(x[i].l+x[i].r);
+       double side=.5*(x[i].r-x[i].l)*(.45+.55*movement);
+       double g=movement*(1.-.45*(1.-movement)*crest);
+       x[i]={(mid-side)*g,(mid+side)*g};
+      }
+     };
+     strength(stem);for(auto&layer:*extra)strength(layer);
+     directPunch=true;
+    }
+    else if(punch.empty())independent(stem,*extra,v,*sources,matchedMask,impulse);
+    else{
+     Params motion=v;
+     motion[at(6,MUTE)]=1;
+     if(mode==1){
+      for(auto&layer:*extra)layer.assign(stem.size(),{});
+      fill(stem.begin(),stem.end(),Frame{});
+     }else independent(stem,*extra,motion,*sources,matchedMask&~64u,impulse);
+     // Fade in the existing Hybrid motion path progressively. At zero
+     // impact the motion output must meet the clean preset continuously.
+     double wet=sat(impulse*2.);
+     wet=wet*wet*(3.-2.*wet);
+     if(mode==2&&wet<1.){
+      Track dry(stem.size());Accents parts;
+      if(cleanSweep(dry,parts,v,*sources,matchedMask)){
+       auto blend=[&](Track&x,const Track&y){
+        for(size_t i=0;i<x.size();i++){
+         x[i].l=x[i].l*wet+y[i].l*(1.-wet);
+         x[i].r=x[i].r*wet+y[i].r*(1.-wet);
+        }
+       };
+       blend(stem,dry);
+       for(int k=0;k<7;k++)if(layerIds[k]<4)blend((*extra)[k],parts[k]);
+      }
+     }
+     Track wind(stem.size());
+     if(audible(v,1))wind=stem;
+     for(int k=0;k<7;k++)if(layerIds[k]<4&&audible(v,layerIds[k])){
+      auto&layer=(*extra)[k];
+      for(size_t i=0;i<layer.size();i++){wind[i].l+=layer[i].l;wind[i].r+=layer[i].r;}
+     }
+     // Approved +2 dB mix: +4.2 dB relative to wind in a 400 ms K-weighted window.
+     double e=maxEnergy(wind);
+     double target=(e>1.e-10?e:.01)*pow(10.,(2.2+v[at(6,VOL)])/10.);
+     if(mode==1)target=(.018+.058*impulse)*pow(min(1.,impulse*2.),2.);
+     if(mode==2){
+      // Keep independent gain controls ahead of shared peak protection.
+      target=target*mixMotion+(.018+.058*impulse)*(1.-mixMotion)*pow(min(1.,impulse*2.),2.);
+      for(auto&f:stem)scale(f,movement);
+      for(int k=0;k<7;k++){
+       double level=layerIds[k]<4?movement:mixMotion*min(1.,impulse*2.);
+       if(level!=1.)for(auto&f:(*extra)[k])scale(f,level);
+      }
+     }
+     double g=min(64.,sqrt(target/max(1.e-16,maxEnergy(punch))));
+     for(auto&f:punch)scale(f,g);
+     (*extra)[1]=std::move(punch);
+     directPunch=true;
+    }
+   }
    else makeAccents(stem,*extra,v[PASSAT]*.01,sat((100.-v[CHARACTER])*.02),src,&v);
    if(layered(v)&&sources&&!v[FXOFF]&&(v[DLYMIX]||v[BASS]||v[TREBLE]||v[TREMDEPTH])){
     auto postLane=[&](Track&x){
@@ -2880,7 +3251,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
  }
  // Linked peak reduction leaves the sum of the exported stems intact.
  if(extra&&layered(v)&&!tracks[1].empty()){
-  if(!v[FXOFF]&&(v[DRIVEAMT]||v[COMPAMT])){
+  if(!directPunch&&!v[FXOFF]&&(v[DRIVEAMT]||v[COMPAMT])){
    double env=0,drive=pow(10.,v[DRIVEAMT]/20.);
    for(size_t i=0;i<mix.size();i++){
     double pk=max(abs(mix[i].l),abs(mix[i].r));
@@ -2892,7 +3263,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
    }
   }
   // Preserve the fly-by crest through the shared dynamics stage.
-  if(v[ADAPT]&&!v[SOLO]&&mix.size()>=4096&&!v[at(1,LOCK)]&&!audible(v,4)&&!audible(v,5)&&!audible(v,6)&&!audible(v,7)){
+  if(!clean&&v[ADAPT]&&!v[SOLO]&&mix.size()>=4096&&!v[at(1,LOCK)]&&!audible(v,4)&&!audible(v,5)&&!audible(v,6)&&!audible(v,7)){
    double strength=sat((1.35-mix.size()/48000.)/.63);
    for(int i=0;i<int(mix.size());i++){
     double t=(i-v[PASSAT]*.01*mix.size())/48000.;
@@ -2904,7 +3275,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
    }
   }
   // Suppress late re-attacks without retriggering or lifting quiet gaps.
-  if(v[ADAPT]&&!v[SOLO]&&!v[at(1,LOCK)]&&mix.size()>=4096&&
+  if(!clean&&v[ADAPT]&&!v[SOLO]&&!v[at(1,LOCK)]&&mix.size()>=4096&&
      !audible(v,4)&&!audible(v,5)&&!audible(v,6)&&!audible(v,7)){
    const int n=int(mix.size()),hit=clamp(int(v[PASSAT]*.01*n),0,n-1);
    vector<double> level(n),gainCurve(n,1.);
@@ -2938,7 +3309,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
   }
   // Compensate post-dynamics flutter in the air band only. Zero-phase
   // analysis and shared gain keep L/R and the exported stems coherent.
-  if(v[ADAPT]&&!v[SOLO]&&mix.size()>=4096&&!v[at(1,LOCK)]&&
+  if(!clean&&v[ADAPT]&&!v[SOLO]&&mix.size()>=4096&&!v[at(1,LOCK)]&&
      !audible(v,4)&&!audible(v,5)&&!audible(v,6)&&!audible(v,7)){
    auto high=[](const Track&x){
     auto z=x;
@@ -3003,8 +3374,16 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
    double t=(double(i)-v[PASSAT]*.01*key.size())/48000.;
    double g=(1.55+1.10*drive)*(key[i].l<1.e-12?1.:clamp(controlled[i].l/key[i].l,0.,1.));
    if(audible(v,1)&&audible(v,6)&&key.size()&&abs(v[IMPACTSHIFT])<.01)g*=.91+.09*exp(-t*t/.00055);
+   if(directPunch)g=1.; // Static linked peak and loudness bounds below.
    scale(mix[i],g);scale(tracks[1][i],g);
    for(auto&x:*extra)if(!x.empty())scale(x[i],g);
+  }
+  if(impulse>=0){
+   for(size_t i=0;i<mix.size();i++){
+    double g=min({1.,100.*i/(mix.size()*max(1.,v[FADEINP])),100.*(mix.size()-1-i)/(mix.size()*max(1.,v[FADEOUTP]))});
+    scale(mix[i],g);scale(tracks[1][i],g);
+    for(auto&x:*extra)if(!x.empty())scale(x[i],g);
+   }
   }
   if(audible(v,1))gain=min(gain,gainFor(tracks[1],ceiling));
   for(auto&x:*extra)gain=min(gain,gainFor(x,ceiling));

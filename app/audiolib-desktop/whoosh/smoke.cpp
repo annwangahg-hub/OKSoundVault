@@ -333,6 +333,18 @@ int main(){
  auto a=new Audio(make_shared<Sample>());(*a)->hz=48000;
  U seed=43;for(int j=0;j<48000;j++)(*a)->v.push_back(.22*noise(seed));
  okw_follow(s,a,L"Foley_Landing_Impact_01.wav",1);
+ // Quick rendering must isolate the two axes and leave the editor unchanged.
+ const auto original=s->snap();
+ for(auto [motion,impact,mode]:vector<array<int,3>>{{100,0,0},{0,50,1},{70,50,2},{0,0,0}}){
+  unique_ptr<Job> quick(okw_quick(s,1,0,0,100,impact,55,0,0,motion));
+  assert(quick && quick->mode==mode && quick->count==1);
+  assert(abs(quick->movement-max(motion,impact?0:1)*.01)<1e-9);
+  assert(abs(quick->impactAmount-impact*.01)<1e-9);
+  if(mode==0)for(int j=4;j<8;j++)assert(quick->v[at(j,MUTE)]);
+  if(mode==1)for(int j=0;j<8;j++)assert(bool(quick->v[at(j,MUTE)])==(j!=6));
+  assert(s->snap()==original);
+ }
+ puts("quick mode isolation and zero control fallback PASS");
  click(203,441);assert(s->page==1);assert(click(365,475+42)==5);
  for(int j=0;j<4;j++)assert(okw_linked(s,j)&&!s->par[at(j,MUTE)]);
  auto v=s->snap();assert(v[BLEND]==1);
