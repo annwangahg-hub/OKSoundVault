@@ -1,9 +1,10 @@
 use super::*;
+#[path="whoosh_scope.rs"] mod scope;
 use std::{path::{PathBuf,Path},os::windows::ffi::OsStrExt,sync::mpsc::{self,Receiver},time::Instant};
 #[repr(C)]
 struct Item {x:f32,y:f32,w:f32,h:f32,color:u32,style:i32,align:i32,text:[u16;160]}
 unsafe extern "C"{
- fn okw_quick(s:usize,preview:i32,pitch:i32,pan:i32,speed:i32,impact:i32,size:i32,offset:i32,mask:u32)->usize;
+ fn okw_quick(s:usize,preview:i32,pitch:i32,pan:i32,speed:i32,impact:i32,size:i32,offset:i32,mask:u32,motion:i32)->usize;
  fn okw_take_layers(s:usize)->bool;
  fn okw_lane_path(s:usize,j:i32,path:*mut u16);
  fn okw_timbre(a:usize,out:*mut f64)->bool;
@@ -27,6 +28,7 @@ unsafe extern "C"{
  fn okw_put(s:usize,a:usize,j:i32,p:*const u16);
  fn okw_snapshot(s:usize,preview:i32)->usize;
  fn okw_render(job:usize,path:*const u16)->i32;
+ fn okw_contact(job:usize)->f32;
  fn okw_dropjob(job:usize);
  fn okw_draw(s:usize,owner:usize,op:i32,x:i32,y:i32,out:*mut *const Item,count:*mut i32)->i32;
 }
@@ -41,7 +43,7 @@ enum Done{
  Loaded(Audio,i32,PathBuf,i64),
  Matched(Vec<(i32,Audio,PathBuf,i64)>,u64),
  Printed(PathBuf,i32),
- Heard(tempfile::TempDir,f32,Option<f32>,f32,u64,f32,[f32;140]),
+ Heard(tempfile::TempDir,f32,Option<f32>,f32,u64,f32,[f32;140],Vec<u8>,f32),
 }
 type CancelLayers=Arc<std::sync::atomic::AtomicBool>;
 struct Session{
@@ -82,6 +84,7 @@ fn generate(job:Snapshot,preview:bool,volume:f32,ticket:u64)->Result<Done,String
  return Ok(Done::Printed(dir,n))
  }
  let tmp=tempfile::tempdir().map_err(|e|e.to_string())?;
+ let contact=unsafe{okw_contact(job.0)};
  if job.render(tmp.path())!=1{return Err("试听生成失败".into())}
  let p=tmp.path().join("01_Mix.wav");
  let report=studio::scan(&p,0.,5.)?;
@@ -98,7 +101,7 @@ fn generate(job:Snapshot,preview:bool,volume:f32,ticket:u64)->Result<Done,String
  let k=i*140/((data.len()-44)/4);bins[k]=bins[k].max(raw.abs());let x=raw*volume;
  pk=pk.max(x.abs());pcm.extend(((x.clamp(-1.,1.)*32767.).round()as i16).to_le_bytes());}
  std::fs::write(tmp.path().join("monitor.wav"),pcm).map_err(|e|e.to_string())?;
- Ok(Done::Heard(tmp,pk,rms,size as f32/192000.,ticket,volume,bins))
+ Ok(Done::Heard(tmp,pk,rms,size as f32/192000.,ticket,volume,bins,scope::stereo(&data[44..]),contact))
 }
 fn info(ui:&AppWindow,t:impl Into<slint::SharedString>){ui.set_who_status(t.into());}
 // Bounded FTS lookup on a worker. No folder walk or full table fallback.
@@ -428,6 +431,7 @@ impl Session{
    self.quick_mask|=1u32<<j;
   }
   self.ids[1]=id;self.started=true;self.export=None;self.refresh=None;
+  ui.set_pass_ms(0);
   ui.set_pass_source(path.file_name().unwrap_or_default().to_string_lossy().to_string().into());
   self.run(c,ui,7,0,0);return
  }
@@ -464,12 +468,18 @@ impl Session{
  }
  info(ui,format!("已加入 {} · 点「试听」 试听，Grain 可切换颗粒模式",path.file_name().unwrap().to_string_lossy()));}}
  Ok(Done::Printed(dir,n))=>{if self.refresh.is_none(){self.export=Some(dir);}info(ui,format!("已导出 {n} 组 · 拖出第 1 组，或点击「开 RPP」查看全部。「打开目录」 打开目录。"));}
- Ok(Done::Heard(tmp,pk,lufs,secs,job,volume,bins))=>{
+ Ok(Done::Heard(tmp,pk,lufs,secs,job,volume,bins,rgb,contact))=>{
  if self.refresh.is_some(){info(ui,"参数已更新，正在准备新的试听…");}
  else if MIX_JOB.load(Ordering::SeqCst)!=job||(ui.get_volume()-volume).abs()>0.001{info(ui,"素材或音量已改变，请重新试听");}
  else if lufs.is_some_and(|l|l> -9.)&&!self.approved{
  self.approved=true;info(ui,format!("预计 {:.1} LUFS-I，超过 −9。请调低试听推子，或再次点击「试听」 确认。",lufs.unwrap()));}
  else if play_mix(Some(&tmp.path().join("monitor.wav"))){
+ if ui.get_who_simple(){
+  let pixels=slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&rgb,scope::WIDTH as u32,scope::HEIGHT as u32);
+  ui.set_pass_wave(slint::Image::from_rgb8(pixels));
+  ui.set_pass_contact(contact);
+  ui.set_pass_ms((secs*1000.).round() as i32);
+ }
  unsafe{okw_wave(self.s,bins.as_ptr(),secs)}
  self.monitor=volume;self.approved=false;self.cache=Some(tmp);self.playing=Some((Instant::now(),secs,pk,job));
  info(ui,format!("当前合成 · {:.1} dB 监听 · {} · 可在 Whoosh 预设页开启调参自动试听",ui.get_volume_db(),lufs.map_or("短音".to_string(),|l|format!("{l:.1} LUFS-I"))));}
@@ -482,6 +492,7 @@ impl Session{
  }
  if let Some((start,dur,pk,job))=self.playing{
  let t=start.elapsed().as_secs_f32()/dur;
+ if ui.get_who_simple(){ui.set_pass_cursor(if t<1. && MIX_JOB.load(Ordering::SeqCst)==job {t}else{-1.});}
  if t>=1. && MIX_JOB.load(Ordering::SeqCst)==job && unsafe{okw_repeat(self.s)} &&
  self.wait.is_none() && self.pending.is_none() && ui.get_who_visible() && (ui.get_volume()-self.monitor).abs()<0.001 &&
  self.cache.as_ref().is_some_and(|tmp|play_mix(Some(&tmp.path().join("monitor.wav")))){
@@ -511,6 +522,7 @@ impl Session{
  if ui.get_who_simple(){
   if op==0{ui.set_who_running(self.pending.is_some());info(ui,"智能生成自动组合素材 · 落点以最近点为零 · 松开推子自动试听");return}
   if op==23{
+   ui.set_pass_ms(0);
    self.approved=false;self.export=None;
    if self.started{self.stop();self.refresh=Some(Instant::now());ui.set_who_running(true);}
    return
@@ -526,7 +538,7 @@ impl Session{
    info(ui,"取材范围已更新，下次生成生效");return
   }
   if matches!(op,20|21|22){
-   let folder=self.impact_dir.clone();
+   let folder=if ui.get_pass_motion()>0 && ui.get_pass_impact()>0{self.impact_dir.clone()}else{None};
    let op=if op==22{21}else{op};
    if c.remote_read_only(){info(ui,"请先切换到本地音效库");return}
    if self.pending.is_some(){info(ui,"正在生成，请稍候");return}
@@ -550,7 +562,7 @@ impl Session{
     c.records.lock().unwrap().iter().filter(|f|!use_checked||checked.contains(&f.id)).cloned().collect::<Vec<_>>()
    }else{Vec::new()};
    if picked.is_none()&&visible.is_empty(){info(ui,"当前筛选结果为空");return}
-   self.stop();self.refresh=None;self.approved=false;self.export=None;
+   self.stop();ui.set_pass_cursor(-1.);self.refresh=None;self.approved=false;self.export=None;
    let(tx,rx)=mpsc::channel();self.pending=Some(rx);ui.set_who_running(true);
    info(ui,if op==20{"正在生成选中片段…"}else if use_checked{"正在从多选素材中生成…"}else{"正在从筛选结果中生成…"});
    std::thread::spawn(move||{
@@ -620,7 +632,7 @@ impl Session{
  6=>{info(ui,"请先选中一条 WAV 加载到 Body 层");return},_=>{if op==1||op==2{self.approved=false;}return}};
  }
  if matches!(cmd,4|5|14){self.cancel_layers();}
- if cmd==14||cmd==7&&self.playing.is_some(){self.stop();self.draw(ui,0,0,0);info(ui,"已停止试听");return}
+ if cmd==14||cmd==7&&self.playing.is_some(){self.stop();ui.set_pass_cursor(-1.);self.draw(ui,0,0,0);info(ui,"已停止试听");return}
  if self.pending.is_some(){info(ui,"正在处理，请稍候");return}
  if matches!(cmd,9|12|13|15){
  let Some(dir)=&self.export else{info(ui,"请先导出分轨");return};
@@ -657,9 +669,9 @@ impl Session{
  self.following=cmd==18;self.approved=false;info(ui,"正在准备所选片段…");
  std::thread::spawn(move||{let _=tx.send(source(fx,a,b,j,id));});
  }else if cmd==7||cmd==8{
- let preview=cmd==7;let job=Snapshot(unsafe{if ui.get_who_simple(){okw_quick(self.s,preview as i32,ui.get_pass_pitch(),ui.get_pass_pan(),ui.get_pass_speed(),ui.get_pass_impact(),ui.get_pass_size(),ui.get_pass_offset(),self.quick_mask)}else{okw_snapshot(self.s,preview as i32)}});
+ let preview=cmd==7;let job=Snapshot(unsafe{if ui.get_who_simple(){okw_quick(self.s,preview as i32,ui.get_pass_pitch(),ui.get_pass_pan(),ui.get_pass_speed(),ui.get_pass_impact(),ui.get_pass_size(),ui.get_pass_offset(),self.quick_mask,ui.get_pass_motion())}else{okw_snapshot(self.s,preview as i32)}});
  if job.0==0{info(ui,"请启用至少一层，并检查 WAV / Grain 层是否已加载");return}
- if preview{self.stop();c.command(AudioCommand::Pause);}
+ if preview{self.stop();ui.set_pass_cursor(-1.);c.command(AudioCommand::Pause);}
  let ticket=MIX_JOB.load(Ordering::SeqCst);let gain=ui.get_volume().clamp(0.,1.);
  info(ui,if preview{"正在生成试听…"}else{"后台导出 WAV、分轨和 REAPER 工程…"});
  std::thread::spawn(move||{let _=tx.send(generate(job,preview,gain,ticket));});
