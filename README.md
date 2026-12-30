@@ -2,6 +2,12 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## v1.0.36 · Windows x64
+
+- OKWhoosh 可切换 Clean、Impact 和 Hybrid，独立调节 Motion 和 Impact。Impact 模式增强声音起点和低频冲击。
+- 简洁面板显示合成后的双声道波形、落点、播放位置和总时长。
+- 手动更新请先退出旧版，完整解压到新目录后运行 OKSoundVault.exe。
+
 ## v1.0.35 · Windows x64
 
 - OKWhoosh 新增简洁面板，可从选中音效、当前筛选结果或多选素材生成，支持指定独立 Impact 文件夹。

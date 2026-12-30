@@ -1,0 +1,46 @@
+name: Release OKSoundVault 1.0.36
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/oksoundvault-1.0.36.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: oksoundvault-1.0.36
+jobs:
+  windows:
+    if: github.repository == 'annwangahg-hub/OKSoundVault' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and check the portable package
+        shell: pwsh
+        run: ./tools/package-1.0.36.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OKSoundVault-1.0.36
+          path: dist/1.0.36/*
+          if-no-files-found: error
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OKSoundVault-1.0.36
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum -c OKSoundVault-v1.0.36-win-x64-portable.zip.sha256
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.0.35
+          gh release create v1.0.36 --target "$GITHUB_SHA" --title 'OKSoundVault v1.0.36 · Windows x64' --notes-file notes.txt --latest OKSoundVault-* BUILD.txt README.md Whoosh-zh.txt
+          gh release view v1.0.36 --json url,assets
