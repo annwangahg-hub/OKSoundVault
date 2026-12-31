@@ -1,0 +1,14 @@
+# 开发日志
+
+按提交回溯。后续在顶部追加日期、需求、修改、验证、遗留问题及提交链接。
+
+## 1.0.38 候选阶段
+
+- [6ac7ef2](https://github.com/annwangahg-hub/OKSoundVault/commit/6ac7ef2) 调整远程试听测试的声道探测、音色库存探测请求、音量变化与焦点遍历。语法检查已完成，Windows 验证见 [进度](PROGRESS.md)。
+- [f105547](https://github.com/annwangahg-hub/OKSoundVault/commit/f105547) 修正搜索输入、推子抓取和 Studio 控件边界。[桌面测试](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/52974516914) 766 项通过、31 项失败、268 项忽略。
+- 353c142 修复先扫描子目录再扫描父目录的计数和独立扫描构建。3f34f01 稳定 Windows 测试路径，区分列表和详情波形缓存。
+- a8623c9 增加生成库、声部锁定、运动控制和发布前测试。dbc4dc1 修正试听起点与首搜预览。
+
+## 旧版定位
+
+[版本历史](CHANGELOG.md) 可定位 1.0.30 至 1.0.37。更早改动可用 `git log --reverse --oneline` 和 `git tag --sort=version:refname` 回查。
