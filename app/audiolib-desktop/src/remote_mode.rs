@@ -2613,6 +2613,23 @@ impl Controller {
         playback: &audiolib_audio::PlaybackConfig,
         retain_current: bool,
     ) -> Result<PathBuf, String> {
+        self.playable_path_with_monitor(
+            file, cancel, generation, playback, retain_current,
+            audiolib_audio::PlaybackConfig::monitor_output_channels,
+        )
+    }
+
+    // Resolve the hardware layout lazily; route tests can supply a known monitor
+    // without relying on the Windows runner having a physical audio endpoint.
+    pub(super) fn playable_path_with_monitor(
+        self: &Arc<Self>,
+        file: &AudioFile,
+        cancel: &Arc<AtomicBool>,
+        generation: u64,
+        playback: &audiolib_audio::PlaybackConfig,
+        retain_current: bool,
+        monitor_channels: fn(&audiolib_audio::PlaybackConfig) -> u16,
+    ) -> Result<PathBuf, String> {
         if !self.remote_read_only() {
             return Ok(PathBuf::from(&file.file_path));
         }
@@ -2653,7 +2670,7 @@ impl Controller {
             let outputs = if confirmed {
                 current.output_channels
             } else {
-                playback.monitor_output_channels()
+                monitor_channels(playback)
             };
             // Keep the source layout until an unknown device negotiates its actual stream.
             outputs > 2 || outputs == 0

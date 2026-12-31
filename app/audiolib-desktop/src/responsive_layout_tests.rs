@@ -15,6 +15,8 @@ fn live_scale_changes_refresh_compact_details_and_pane_budgets_without_resize() 
         ui.set_selected_description("A source description".into());
         ui.set_sidebar_preferred_width(480.0);
         ui.set_inspector_preferred_width(600.0);
+        // Materialize the conditional inspector after switching layouts.
+        settle();
         let modern = ui.global::<crate::Theme>().get_modern_style();
         let description = if modern {
             "AppWindow::studio-source-description"

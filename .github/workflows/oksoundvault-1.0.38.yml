@@ -23,7 +23,7 @@ jobs:
         if: matrix.suite == 'TestDesktop'
         shell: pwsh
         run: ./tools/package-1.0.38.ps1 -TestDesktop -CompileOnly
-      - name: Run ${{ matrix.suite }}
+      - name: Run ${{ matrix.suite }} with Windows fixtures
         shell: pwsh
         run: ./tools/package-1.0.38.ps1 -${{ matrix.suite }}
   windows:

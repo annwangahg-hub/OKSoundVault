@@ -290,11 +290,21 @@ impl MockServer {
                         break;
                     }
                 }
+                let request = MockRequest {
+                    raw: String::from_utf8(bytes).unwrap(),
+                    stream,
+                };
+                // This fixture models a library without a timbre service. A read-only
+                // inventory probe can race the browser and metadata preflight.
+                if request.raw.starts_with("GET /api/v1/timbre/inventory ") {
+                    request.reply(
+                        "404 Not Found",
+                        serde_json::json!({"error_code":"NOT_FOUND","message":"No timbre service"}),
+                    );
+                    continue;
+                }
                 if sender
-                    .send(MockRequest {
-                        raw: String::from_utf8(bytes).unwrap(),
-                        stream,
-                    })
+                    .send(request)
                     .is_err()
                 {
                     break;

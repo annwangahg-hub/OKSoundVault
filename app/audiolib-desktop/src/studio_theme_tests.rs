@@ -109,6 +109,7 @@ fn confirm_transport(ui: &AppWindow, state: audiolib_audio::PlaybackState, posit
         state,
         position,
         duration: 100.0,
+        channels: 2,
         ..Default::default()
     };
     crate::controller::publish_playback_progress(ui, &status, false);

@@ -2758,7 +2758,8 @@ fn folder_menu_modal_focus_keeps_path_input_and_tabs_out_of_background_metadata(
         assert!(!ui.get_metadata_dirty());
         send_keys(&ui, &[slint::platform::Key::Return.into()]);
         assert_eq!(&*scans.borrow(), &["N:\\New Sounds\\测试"]);
-        // Both directions cycle the six scan controls and return to the path.
+        // DSP is always reachable here. Style is reachable only with DSP enabled.
+        let control_count = if ui.get_scan_dsp() { 8 } else { 7 };
         for keys in [
             vec![slint::platform::Key::Tab.into()],
             vec![
@@ -2766,7 +2767,7 @@ fn folder_menu_modal_focus_keeps_path_input_and_tabs_out_of_background_metadata(
                 slint::platform::Key::Tab.into(),
             ],
         ] {
-            for _ in 0..6 {
+            for _ in 0..control_count {
                 send_keys(&ui, &keys);
             }
             send_keys(&ui, &["z".into()]);
@@ -2786,13 +2787,11 @@ fn folder_menu_modal_focus_keeps_path_input_and_tabs_out_of_background_metadata(
             },
         );
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-        send_keys(
-            &ui,
-            &[
-                slint::platform::Key::Shift.into(),
-                slint::platform::Key::Tab.into(),
-            ],
-        );
+        // Traverse Style (if enabled) and DSP, then skip disabled Start.
+        let steps = if ui.get_scan_dsp() { 3 } else { 2 };
+        for _ in 0..steps {
+            send_keys(&ui, &[slint::platform::Key::Shift.into(), slint::platform::Key::Tab.into()]);
+        }
         send_keys(&ui, &[slint::platform::Key::Return.into()]);
         assert!(
             !ui.get_import_visible(),
@@ -3918,6 +3917,8 @@ fn audition_sliders_keep_bilingual_accessible_names_in_both_themes() {
             ui.set_play_duration(20.0);
             ui.set_view_end(20.0);
             ui.set_wave_zoom(4.0);
+            // The default is already -6 dB. Exercise a real change, then a no-op.
+            ui.set_volume_db(-12.0);
             let volumes = Rc::new(RefCell::new(Vec::new()));
             let observed = volumes.clone();
             ui.on_volume_db_requested(move |db| observed.borrow_mut().push(db));
@@ -3943,7 +3944,8 @@ fn audition_sliders_keep_bilingual_accessible_names_in_both_themes() {
                 if minimum < 0.0 {
                     slider.set_accessible_value("-6");
                     assert!((ui.get_volume_db() + 6.0).abs() < 0.001);
-                    assert_eq!(volumes.borrow().last(), Some(&-6.0));
+                    slider.set_accessible_value("-6");
+                    assert_eq!(volumes.borrow().as_slice(), &[-6.0]);
                 }
             }
             ui.hide().unwrap();
@@ -5511,6 +5513,7 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
     ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
     ui.set_has_selection(true);
     ui.set_inspector_visible(true);
+    ui.set_selected_path("C:/Fixture/Field recording.wav".into());
     ui.set_remote_mode(true);
     ui.show().unwrap();
     let enabled = |label: &str| {

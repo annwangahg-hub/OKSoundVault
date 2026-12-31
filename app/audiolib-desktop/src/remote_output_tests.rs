@@ -147,7 +147,9 @@ fn child_remote_source_pair() {
             ..Default::default()
         });
         let first = controller
-            .playable_path(&file, &Arc::new(AtomicBool::new(false)), 0)
+            .playable_path_with_monitor(
+                &file, &Arc::new(AtomicBool::new(false)), 0, &playback, false, |_| 2,
+            )
             .unwrap();
         engine
             .handle()
@@ -334,7 +336,9 @@ fn child_stop_queued_route() {
         ..Default::default()
     });
     let first = controller
-        .playable_path(&file, &Arc::new(AtomicBool::new(false)), 0)
+        .playable_path_with_monitor(
+            &file, &Arc::new(AtomicBool::new(false)), 0, &playback, false, |_| 2,
+        )
         .unwrap();
     engine
         .handle()
