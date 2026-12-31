@@ -1,0 +1,18 @@
+name: OKSoundVault Rust cache benchmark
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/oksoundvault-cache-benchmark.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    name: Cold
+    uses: ./.github/workflows/oksoundvault-rust-ci.yml
+  warm:
+    name: Warm
+    needs: cold
+    uses: ./.github/workflows/oksoundvault-rust-ci.yml
