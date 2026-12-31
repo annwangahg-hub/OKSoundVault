@@ -1,0 +1,110 @@
+name: Compare desktop failures with OKSoundVault 1.0.37
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/oksoundvault-desktop-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 03f47a7db49d0efac33a4764b88570ecfd2b5d75
+          path: baseline
+          persist-credentials: false
+      - name: Compare only the failed desktop test names from run 52954730374
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          $env:RUSTUP_TOOLCHAIN = 'stable'
+          Set-Location baseline
+          $tmp = Join-Path $env:RUNNER_TEMP 'svbase'
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          $env:TMP = $tmp
+          $env:TEMP = $tmp
+          Expand-Archive OKSoundVault-v1.0.15-source.zip "$tmp/source"
+          New-Item -ItemType Directory -Force .agents/skills | Out-Null
+          foreach ($name in 'audio-keyword-search','audiolib-explorer') {
+            Copy-Item "$tmp/source/OKSoundVault-v1.0.15/.agents/skills/$name" ".agents/skills/$name" -Recurse
+          }
+          . ./crates/audiolib-foley/fetch-model.ps1
+          . ./tools/prepare-asio.ps1
+          $env:CXXFLAGS='/EHsc'
+          $env:CC='clang-cl'
+          $env:CXX='clang-cl'
+          $env:AR='llvm-lib'
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER='lld-link.exe'
+          $env:RUST_MIN_STACK='33554432'
+          $env:SLINT_EMIT_DEBUG_INFO='1'
+          $env:CARGO_PROFILE_DEV_DEBUG='0'
+          $env:CARGO_PROFILE_TEST_DEBUG='0'
+          $env:CARGO_INCREMENTAL='0'
+          $tests = @(
+            'appearance_tests::recommended_theme_previews_match_distinct_readable_workbench_palettes'
+            'controller::client_review_tests::focused_volume_reflects_ipc_acknowledgement_without_replaying_stale_drag_status'
+            'controller::favorite_list_tests::row_star_opens_the_design_theme_picker_in_both_layouts'
+            'controller::remote_mode::snapshot_refresh_tests::a_profile_switch_keeps_play_noops_off_the_network'
+            'controller::remote_mode::snapshot_refresh_tests::editing_the_active_profile_endpoint_keeps_play_noops_off_the_network'
+            'controller::remote_mode::source_manager::source_roots::controller_tests::remote_root_forms_and_browser_ignore_obsolete_results'
+            'controller::remote_mode::source_manager::source_roots::controller_tests::root_changes_wait_for_metadata_before_update_and_delete_requests'
+            'controller::remote_mode::source_transition_tests::delayed_ipc_reload_play_is_cancelled_by_stop'
+            'controller::remote_mode::sync_resume_tests::pending_sync_publication_blocks_automatic_sync_and_defers_explicit_continue'
+            'controller::remote_output_tests::remote_source_pair_reloads_preview_and_stop_cancels_preparation'
+            'controller::remote_output_tests::stop_interrupts_the_loaded_stream_while_a_route_handoff_is_queued'
+            'controller::search_tasks::tests::lifecycle_review::returning_to_the_loaded_sound_preserves_pause_resume_generation_and_session'
+            'controller::table_tests::empty_table_keeps_horizontal_extent_and_right_columns_operable_across_model_changes'
+            'controller::table_tests::resized_table_cells_follow_headers_during_horizontal_scroll_and_menu_reset'
+            'controller::table_tests::table_controller_restores_full_library_sort_and_flushes_latest_layout'
+            'controller::tests::themed_controls_preserve_pointer_keyboard_and_accessible_actions'
+            'controller::waveform_selection::integration_tests::cancelled_completed_drag_copy_cannot_be_republished_by_its_delayed_callback'
+            'controller::waveform_selection::integration_tests::displayed_waveform_drives_slice_and_preview_even_with_another_inspector'
+            'controller::waveform_selection::integration_tests::timbre_scan_opt_in_hybrid_album_and_feedback'
+            'controller::waveform_selection::integration_tests::timbre_search_selects_a_variant_and_prepares_the_exact_slice'
+            'pane_review_tests::pane_keyboard_arrows_resize_in_visual_direction_and_obey_limits'
+            'responsive_layout_tests::extracted_fields_precede_collapsed_raw_metadata_and_selection_resets_disclosure'
+            'responsive_layout_tests::live_scale_changes_refresh_compact_details_and_pane_budgets_without_resize'
+            'responsive_layout_tests::pane_dividers_follow_absolute_pointer_movement_in_both_languages'
+            'search_task_ui_tests::ai_panel_actions_and_provider_view_are_renderable'
+            'search_task_ui_tests::ai_switch_routes_the_shared_search_field_and_retains_both_drafts'
+            'search_task_ui_tests::search_entry_and_actions_stay_in_place_across_ai_modes'
+            'sidebar_section_tests::library_row_keeps_the_thumbnail_name_and_count_on_one_line'
+            'sidebar_section_tests::selected_library_row_stays_clear_of_the_hovered_scrollbar'
+            'studio_theme_tests::classic_transport_uses_confirmed_phases_and_guards_unavailable_actions'
+            'studio_theme_tests::resizing_the_player_gives_the_waveform_all_extra_height'
+            'studio_theme_tests::studio_compact_mask_and_expanded_spectral_images_remain_separate'
+            'studio_theme_tests::studio_dock_expands_without_transport_commands_and_restores_classic_frame'
+            'theme::tests::scaled_slider_thumb_edges_do_not_jump_volume_before_dragging'
+            'ui_aux_review_tests::player_toggles_publish_their_current_state_in_every_theme_and_language'
+            'ui_aux_review_tests::scaled_studio_dock_scrolls_to_its_rightmost_action_and_keyboard_play'
+            'ui_review_tests::settings_categories_are_reachable_and_operable_from_the_keyboard'
+            'ui_scale_tests::default_theme_applied_from_rust_is_pixel_identical'
+            'ui_scale_tests::folder_breadcrumbs_resize_and_navigate_collapsed_ancestors'
+            'ui_scale_tests::search_and_library_actions_remain_reachable_with_long_source_labels'
+            'ui_tests::audition_buttons_have_distinct_transport_actions_and_submit_transform_settings'
+            'ui_tests::audition_sliders_keep_bilingual_accessible_names_in_both_themes'
+            'ui_tests::classic_transport_keeps_separate_play_pause_and_shared_transform_state'
+            'ui_tests::folder_locator_and_played_preview_repaint_only_their_own_views'
+            'ui_tests::folder_menu_modal_focus_keeps_path_input_and_tabs_out_of_background_metadata'
+            'ui_tests::folder_scan_dialog_browses_preserves_cancelled_draft_and_guards_submission'
+            'ui_tests::library_menu_modal_blocks_background_audition_and_wraps_dynamic_keyboard_controls'
+            'ui_tests::pending_scan_dialog_guards_inputs_and_cancels_with_button_or_escape'
+            'ui_tests::playback_progress_moves_each_frame_and_corrects_engine_snapshots_continuously'
+            'ui_tests::server_mode_edits_annotations_but_keeps_structural_writes_disabled'
+            'ui_tests::sound_tab_shares_favorite_picker_and_keeps_the_text_workspace'
+            'ui_tests::waveform_overview_is_tab_reachable_and_keyboard_pan_preserves_playback'
+            'ui_tests::wheel_scrolls_after_native_drag_consumes_mouse_release'
+            'window_keyboard::tests::forwarded_repeats_keep_text_entry_and_do_not_rearm_result_shortcuts'
+          )
+          cargo +stable test -p audiolib-desktop --bin OKSoundVault --locked -j 1 -- --test-threads=2 --exact @tests
