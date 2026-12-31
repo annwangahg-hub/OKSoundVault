@@ -769,9 +769,9 @@ fn list_options_control_selection_and_both_audition_modes() {
                 choose_list_option(
                     &ui,
                     if chinese {
-                        "波形定位试听"
+                        "Alt + 单击波形定位试听"
                     } else {
-                        "Click Waveform to seek and play"
+                        "Alt + click waveform to seek"
                     },
                 );
                 assert_eq!(ui.get_list_waveform_seek_enabled(), !expected);
@@ -1717,6 +1717,19 @@ fn list_waveform_seek_uses_pointed_row_and_preserves_regular_clicks() {
                 origin.y + size.height * 0.5,
             )
         };
+        // Clicking either end of a thumbnail is an ordinary row click.
+        // Repeating it must never use the horizontal pointer position as audio time.
+        for (single, x) in [(true, 0.78), (true, 0.16), (false, 0.58)] {
+            ui.set_audition_play_on_single_click(single);
+            click_at(&ui, point(x));
+            assert_eq!(clicks.borrow().last(), Some(&(1, single)));
+            assert!(seeks.borrow().is_empty());
+        }
+        assert_eq!(clicks.borrow().len(), 3);
+        clicks.borrow_mut().clear();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: slint::platform::Key::Alt.into(),
+        });
         // The hotspot is still in the first row, but the cursor tail covers the
         // second thumbnail. Compare those pixels with the same row hovered at
         // another x so a row highlight cannot be mistaken for the cursor.
@@ -1762,7 +1775,13 @@ fn list_waveform_seek_uses_pointed_row_and_preserves_regular_clicks() {
         ui.set_list_waveform_seek_enabled(false);
         click_at(&ui, point(0.5));
         assert_eq!(clicks.borrow().last(), Some(&(1, true)));
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: slint::platform::Key::Alt.into(),
+        });
         ui.set_list_waveform_seek_enabled(true);
+        click_at(&ui, point(0.8));
+        assert_eq!(clicks.borrow().last(), Some(&(1, true)));
+        assert_eq!(seeks.borrow().len(), 2);
         let mut missing = model.row_data(1).unwrap();
         missing.missing = true;
         model.set_row_data(1, missing);

@@ -251,6 +251,10 @@ component ResultRowHit inherits TouchArea {
     in property <AudioRow> record;
     in property <bool> single-click-play;
     in property <bool> waveform-seek;
+    // A normal click anywhere in a library row auditions the whole file.
+    // The separate Whoosh bank keeps its own direct scrub interaction.
+    in property <bool> seek-without-alt: true;
+    in property <bool> alt-held: false;
     in property <length> wave-left;
     in property <length> wave-width;
     callback row-click(bool, bool, bool);
@@ -266,7 +270,9 @@ component ResultRowHit inherits TouchArea {
     private property <length> wave-offset: self.mouse-x - root.wave-left;
     private property <bool> over-wave: root.waveform-seek && !root.record.missing && root.record.wave-state == 1
         && root.wave-width > 0px && root.wave-offset >= 0px && root.wave-offset <= root.wave-width;
-    out property <bool> seek-hover: self.has-hover && root.over-wave && (!self.pressed || (!root.toggle-selection && !root.range-selection && !root.drag-sent));
+    out property <bool> seek-hover: self.has-hover && root.over-wave
+        && (self.pressed ? root.pressed-wave && !root.toggle-selection && !root.range-selection && !root.drag-sent
+                         : root.seek-without-alt || root.alt-held);
     mouse-cursor: root.seek-hover ? none : pointer;
     if root.seek-hover: seek-highlight := Rectangle {
         x: root.wave-left; y: 2px; width: root.wave-offset; height: parent.height - 4px;
@@ -278,7 +284,7 @@ component ResultRowHit inherits TouchArea {
             root.toggle-selection = event.modifiers.control;
             root.range-selection = event.modifiers.shift;
             root.pressed-id = root.record.id;
-            root.pressed-wave = root.over-wave;
+            root.pressed-wave = root.over-wave && (root.seek-without-alt || event.modifiers.alt);
             root.drag-sent = false;
         }
         if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
@@ -322,7 +328,7 @@ component ListOptionsButton inherits Action {
         for item in [
             { icon: @image-url("icons/peaks.svg"), label: root.chinese ? "波形列" : "Waveform column", on: root.show-wave },
             { icon: @image-url("icons/play.svg"), label: root.chinese ? "单击播放" : "Single-click play", on: root.single-play },
-            { icon: @image-url("icons/wave-cursor-seek.svg"), label: root.chinese ? "波形定位试听" : "Waveform seek", on: root.show-wave && root.seek-play }
+            { icon: @image-url("icons/wave-cursor-seek.svg"), label: root.chinese ? "Alt + 单击波形定位试听" : "Alt + click waveform to seek", on: root.show-wave && root.seek-play }
         ]: Image {
             width: 13px * Theme.ui-scale; height: self.width; y: (parent.height - self.height) / 2;
             source: item.icon; colorize: item.on ? Theme.accent : Theme.dim;
@@ -2929,6 +2935,7 @@ export component AppWindow inherits Window {
     changed wave-pointer-scale => { root.wave-pointer-feedback-changed(); }
     changed background-blocked => { root.wave-pointer-feedback-changed(); }
     private property <bool> wave-selection-shift-held: false;
+    private property <bool> list-seek-alt-held: false;
     callback wave-selection-committed(float,float);
     callback wave-selection-cleared();
     callback wave-selection-drag-requested();
@@ -4540,6 +4547,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if root.recent-open && event.text == Key.Escape {root.recent-open = false; return accept;}
+            root.list-seek-alt-held = event.modifiers.alt || event.text == Key.Alt;
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
             if root.server-release-visible && event.text == Key.Escape {
                 root.dismiss-modal();
@@ -4557,11 +4565,13 @@ export component AppWindow inherits Window {
             reject
         }
         capture-key-released(event) => {
+            root.list-seek-alt-held = event.text != Key.Alt && event.modifiers.alt;
             root.wave-selection-shift-held = event.text != Key.Shift && event.modifiers.shift;
             reject
         }
         key-pressed(event) => {
             if root.recent-open && event.text == Key.Escape {root.recent-open = false; return accept;}
+            root.list-seek-alt-held = event.modifiers.alt || event.text == Key.Alt;
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
             if event.text == Key.Escape {
                 if root.dismiss-wave-selection() { return accept; }
@@ -4570,7 +4580,11 @@ export component AppWindow inherits Window {
             }
             reject
         }
-        key-released(event) => { root.wave-selection-shift-held = event.text != Key.Shift && event.modifiers.shift; reject }
+        key-released(event) => {
+            root.list-seek-alt-held = event.text != Key.Alt && event.modifiers.alt;
+            root.wave-selection-shift-held = event.text != Key.Shift && event.modifiers.shift;
+            reject
+        }
 
     // Menu popups can restore a previous editor/list focus after opening a modal.
     // Capture background keys before any editor or list processes that focus.
@@ -5307,6 +5321,7 @@ export component AppWindow inherits Window {
                                         changed seek-hover => { results-focus.report-seek-hover(index, self.seek-hover); }
                                         x: root.table-state-size; width: parent.width - self.x; record: row;
                                         single-click-play: root.audition-play-on-single-click;
+                                        seek-without-alt: false; alt-held: root.list-seek-alt-held;
                                         waveform-seek: root.list-waveforms-visible && root.list-waveform-seek-enabled && !root.background-blocked;
                                         wave-left: root.table-wave-x + 12px * Theme.ui-scale - self.x;
                                         wave-width: root.table-wave-size - 24px * Theme.ui-scale;
@@ -6352,6 +6367,7 @@ export component AppWindow inherits Window {
                                         changed seek-hover => { studio-results-focus.report-seek-hover(index, self.seek-hover); }
                                         x: root.table-state-size; width: parent.width - self.x; record: row;
                                         single-click-play: root.audition-play-on-single-click;
+                                        seek-without-alt: false; alt-held: root.list-seek-alt-held;
                                         waveform-seek: root.list-waveforms-visible && root.list-waveform-seek-enabled && !root.background-blocked;
                                         wave-left: root.table-wave-x + 12px * Theme.ui-scale - self.x;
                                         wave-width: root.table-wave-size - 24px * Theme.ui-scale;
@@ -7252,7 +7268,7 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
             MenuItem { title: root.chinese ? "恢复默认列宽" : "Reset column widths"; icon: @image-url("icons/menu-column-width.svg"); enabled: !root.background-blocked; activated => { root.reset-table-widths(); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "单击播放" : "Single-click play"; enabled: !root.background-blocked; checkable: true; checked <=> root.audition-play-on-single-click; icon: root.audition-play-on-single-click ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.single-click-play-requested(self.checked); } }
-            MenuItem { title: root.chinese ? "波形定位试听" : "Click Waveform to seek and play"; enabled: !root.background-blocked && root.list-waveforms-visible; checkable: true; checked <=> root.list-waveform-seek-enabled; icon: root.list-waveform-seek-enabled ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.table-layout-changed(); } }
+            MenuItem { title: root.chinese ? "Alt + 单击波形定位试听" : "Alt + click waveform to seek"; enabled: !root.background-blocked && root.list-waveforms-visible; checkable: true; checked <=> root.list-waveform-seek-enabled; icon: root.list-waveform-seek-enabled ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.table-layout-changed(); } }
             MenuItem { title: root.chinese ? "已听波形变色" : "Tint played waveforms"; enabled: !root.background-blocked && root.list-waveforms-visible; checkable: true; checked <=> root.tint-played-waveforms; icon: root.tint-played-waveforms ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.table-layout-changed(); } }
             MenuItem { title: root.chinese ? "重置当前库的已听状态" : "Reset played colors for this library"; enabled: !root.background-blocked && !root.library-busy && root.has-session-plays; activated => { root.clear-session-plays(); } }
             MenuSeparator { }

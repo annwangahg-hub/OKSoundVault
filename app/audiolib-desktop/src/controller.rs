@@ -544,6 +544,8 @@ enum SearchPagePhase {
 /// A successful page precedes facets, and Ready follows the actual tree model.
 struct SearchPublication {
     generation: u64,
+    /// Only a submitted search in an empty player may fill the initial inspector.
+    preview_selection_generation: Option<u64>,
     page: SearchPagePhase,
     pending_folders: Option<Result<Arc<Vec<Folder>>, String>>,
     expected_folders: Option<Arc<Vec<Folder>>>,
@@ -1906,7 +1908,12 @@ impl Controller {
                     ui.set_query(format!("~ {text}").into());
                 }
                 ui.invoke_recent_record(ui.get_query(), immediate);
-                c.request_search(&ui, immediate, true);
+                // Typing, navigation and task restores must not silently load files.
+                let preview = (immediate
+                    && !ui.get_query().trim().is_empty()
+                    && c.initial_preview_available(&ui))
+                    .then(|| c.selection_generation.load(Ordering::Acquire));
+                c.request_text_search(&ui, immediate, preview);
                 // Only submitted text (including recent queries) triggers a layer lookup.
                 if immediate && ui.get_layer_open() {
                     ui.invoke_request_layer();
@@ -4536,18 +4543,14 @@ impl Controller {
                                     // total for offset clamping or result labels.
                                     let global_count_exact =
                                         page.total_count_exact && job.request.cursor.is_none();
-                                    if global_count_exact && page.total_count==0 && job.request.offset==0
-                                        && let Some(next)=audiolib_db::describe::broader(&job.request.query){
-                                        let expected=job.request.query.clone();
-                                        let owner=c2.clone();
-                                        post(c2.ui.clone(),move|view|{
-                                            if view.get_query().as_str()==expected && !view.get_ai_visible(){
-                                                view.set_query(next.into());
-                                                owner.request_search(&view,true,true);
-                                                view.set_status("无直接匹配，已加入相关词".into());
-                                            }
-                                        });
-                                    }
+                                    let broader = if global_count_exact && page.total_count == 0
+                                        && job.request.offset == 0
+                                    {
+                                        audiolib_db::describe::broader(&job.request.query)
+                                            .map(|next| (job.request.query.clone(), next))
+                                    } else {
+                                        None
+                                    };
                                     let page_size = c2.result_page_size();
                                     if global_count_exact
                                         && job.request.offset > 0
@@ -4684,6 +4687,9 @@ impl Controller {
                                             page.cache_hit,
                                         );
                                     }
+                                    let preview = c2.search_publication.lock().unwrap().as_mut()
+                                        .filter(|page| page.generation == job.generation)
+                                        .and_then(|page| page.preview_selection_generation.take());
                                     c2.search_page_published(&ui, job.generation, true);
                                     // Keep range requests gated until the complete row model
                                     // and its navigation bounds have been published together.
@@ -4692,6 +4698,25 @@ impl Controller {
                                     c2.search_task_page_ready(&ui, workspace_revision);
                                     if let Some(index) = located_row {
                                         ui.invoke_locate_playing_row(index as i32);
+                                    } else if let Some((expected, next)) = broader {
+                                        // A broader description is the same user search. Carry
+                                        // its original selection token, never grant a fresh one.
+                                        let generation = job.generation;
+                                        let owner = c2.clone();
+                                        post(c2.ui.clone(), move |view| {
+                                            if owner.search_generation.load(Ordering::Acquire) == generation
+                                                && view.get_query().as_str() == expected
+                                                && !view.get_ai_visible()
+                                                && !view.get_task_restoring()
+                                                && !view.get_closing()
+                                            {
+                                                view.set_query(next.into());
+                                                owner.request_text_search(&view, true, preview);
+                                                view.set_status("无直接匹配，已加入相关词".into());
+                                            }
+                                        });
+                                    } else if let Some(selection) = preview {
+                                        c2.preview_first_result(&ui, selection);
                                     }
                                     c2.commit_search_history(&ui);
                                 }
@@ -5067,6 +5092,17 @@ impl Controller {
                                     ui.set_local_waveform_progress(text.into());
                                 }
                             }
+                            // During a row switch the engine may still report the old
+                            // position until Load is acknowledged, even for the same path.
+                            let switching = c2.latest_selection.lock().unwrap().as_ref()
+                                .is_some_and(|job| {
+                                    job.playback == SelectionPlayback::Play
+                                        && job.generation == c2.selection_generation.load(Ordering::Acquire)
+                                        && *c2.audio_reload.lock().unwrap() == Some(job.id)
+                                });
+                            if switching {
+                                return;
+                            }
                             let mut publication = playback_ui.lock().unwrap();
                             let progress_continues = publication.progress.observe(&status);
                             publish_playback_progress(&ui, &status, progress_continues);
@@ -5152,6 +5188,23 @@ impl Controller {
         self.publish_saved_row(ui, saved);
     }
 
+    fn request_text_search(
+        self: &Arc<Self>,
+        ui: &AppWindow,
+        immediate: bool,
+        preview: Option<u64>,
+    ) {
+        let before = self.search_generation.load(Ordering::Acquire);
+        self.request_search(ui, immediate, true);
+        if let Some(selection) = preview
+            && let Some(page) = self.search_publication.lock().unwrap().as_mut()
+            && page.generation != before
+            && page.page == SearchPagePhase::Pending
+        {
+            page.preview_selection_generation = Some(selection);
+        }
+    }
+
     fn request_search(self: &Arc<Self>, ui: &AppWindow, immediate: bool, reset: bool) {
         // Writes, scans, refresh and library changes invalidate even if their request
         // is superseded by navigation before the worker has recomputed the facets.
@@ -5233,6 +5286,7 @@ impl Controller {
         *self.facet_job.lock().unwrap() = None;
         *self.search_publication.lock().unwrap() = Some(SearchPublication {
             generation,
+            preview_selection_generation: None,
             page: SearchPagePhase::Published,
             pending_folders: None,
             expected_folders: None,
@@ -5979,6 +6033,7 @@ impl Controller {
         };
         *self.search_publication.lock().unwrap() = Some(SearchPublication {
             generation,
+            preview_selection_generation: None,
             page: SearchPagePhase::Pending,
             pending_folders: None,
             expected_folders: None,
@@ -6458,6 +6513,33 @@ impl Controller {
         }
     }
 
+    fn initial_preview_available(&self, ui: &AppWindow) -> bool {
+        self.available()
+            && !self.remote_read_only()
+            && !ui.get_task_restoring()
+            && !ui.get_timbre_visible()
+            && !ui.get_has_selection()
+            && !ui.get_metadata_dirty()
+            && !ui.get_wave_selection_active()
+            && !ui.get_waveform_ready()
+            && self.latest_selection.lock().unwrap().is_none()
+            && self.audio.status().state == PlaybackState::Empty
+    }
+
+    fn preview_first_result(self: &Arc<Self>, ui: &AppWindow, selection: u64) {
+        if !self.initial_preview_available(ui) {
+            return;
+        }
+        // Use the normal waveform/metadata workers, never Play or mark a row checked.
+        // The admission check also protects a manual click while search was running.
+        let first = self.records.lock().unwrap().iter()
+            .find(|file| !file.missing && !file.file_path.is_empty())
+            .map(|file| file.id);
+        if let Some(id) = first {
+            self.select_id_guarded(id, SelectionPlayback::Silent, Some(selection));
+        }
+    }
+
     fn select(self: &Arc<Self>, index: i32, play: bool) {
         let Some(file) = self.records.lock().unwrap().get(index as usize).cloned() else {
             return;
@@ -6492,6 +6574,14 @@ impl Controller {
                 return;
             }
         };
+        // A whole-file audition of the same ID must also discard a previous
+        // range: publishing the same waveform source would otherwise retain it.
+        if playback == SelectionPlayback::Play
+            && expected_generation.is_none()
+            && ui.get_wave_selection_active()
+        {
+            self.clear_wave_selection();
+        }
         let mut remembered = self.latest_selection.lock().unwrap();
         // IPC Stop can arrive while the UI captures/enqueues Metadata. Checking
         // again under the admission lock makes cancellation atomic with the new job.
@@ -6719,6 +6809,11 @@ impl Controller {
             // Until this selection's Load is confirmed, Play must reload its ID
             // rather than audition the previous source retained by the engine.
             c2.mark_audio_reload(displayed.id);
+            if playback == SelectionPlayback::Play {
+                ui.set_playback_smooth(false);
+                ui.set_play_position(0.0);
+                ui.set_play_time(format_time(0.0).into());
+            }
             // Server mode too: the server computes it, independent of the audio.
             c2.queue_waveform(&displayed);
             // A newer selection cancels an older server request before queueing.
@@ -6802,7 +6897,9 @@ impl Controller {
             {
                 return;
             }
-            loading.list_waveforms.note_audition_start();
+            if playback != SelectionPlayback::Silent {
+                loading.list_waveforms.note_audition_start();
+            }
             loading.audio.enqueue_with_ack(AudioCommand::Load(path))
         };
         match completion.and_then(|completion| {

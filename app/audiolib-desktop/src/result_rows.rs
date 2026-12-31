@@ -441,7 +441,8 @@ fn publish_entries(
     start: usize,
     entries: Vec<ResultEntry>,
 ) {
-    ui.set_menu_has_page_rows(start != 0 || !entries.is_empty());
+    let row_count = start + entries.len();
+    ui.set_menu_has_page_rows(row_count != 0);
     if let Some(model) = retained {
         model.update_scale(ui.window().scale_factor());
         model.update(start, entries);
@@ -452,6 +453,29 @@ fn publish_entries(
             scale: Cell::new(ui.window().scale_factor()),
         }));
     }
+    request_published_waveforms(ui, row_count, retained.is_some());
+}
+
+/// A cold task can publish while Slint suppresses `changed rows`, and an
+/// in-place append does not replace the model at all. Seed the same worker
+/// window now. Layout/scroll notifications refine it and set_window deduplicates.
+fn request_published_waveforms(ui: &AppWindow, rows: usize, retained: bool) {
+    if rows == 0
+        || !ui.get_list_waveforms_enabled()
+        || (ui.get_remote_mode() && !ui.get_list_waveforms_server())
+    {
+        return;
+    }
+    let height = ui.get_task_result_row_height().max(1.0);
+    let first = if retained || ui.get_preserve_result_scroll() || ui.get_task_restoring() {
+        (-ui.get_task_result_scroll_y() / height).floor().max(0.0) as usize
+    } else {
+        0
+    };
+    // An old scroll offset may exceed the new page before ListView lays it out.
+    let first = if first < rows { first } else { 0 };
+    let visible = (ui.get_task_result_visible_height().max(0.0) / height).ceil() as i32 + 1;
+    ui.invoke_result_window_changed(first as i32, visible);
 }
 
 #[cfg(test)]

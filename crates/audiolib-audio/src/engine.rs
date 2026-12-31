@@ -2748,6 +2748,35 @@ mod tests {
         }
     }
     #[test]
+    fn row_replay_and_switch_keep_the_first_pcm_frame_after_seeking() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut worker = worker(PlaybackStatus::default());
+        worker.output = Some(prepared_output(&temp.path().join("device.wav")));
+        let paths = [temp.path().join("a.wav"), temp.path().join("b.wav")];
+        // Unique signed attacks followed by silence. A stale ring, retained seek
+        // offset or skipped first frame fails even if the clock reads 00:00.
+        for (path, sign) in paths.iter().zip([1i16, -1]) {
+            let mut pcm = vec![0; 2000];
+            pcm[..2].copy_from_slice(&(sign * 16384).to_le_bytes());
+            crate::tests::write_wav(path, 1000, 1, 16, 1, &pcm, false, false);
+        }
+        for index in [0, 0, 1, 0, 1, 1] {
+            worker.execute_command(AudioCommand::Load(paths[index].clone())).unwrap();
+            worker.execute_command(AudioCommand::Play).unwrap();
+            let status = worker.snapshot();
+            assert_eq!(status.file_path.as_ref(), Some(&paths[index]));
+            assert_eq!(status.position, 0.0);
+            assert!(status.playback_range.is_none());
+            let output = worker.output.as_ref().unwrap();
+            let head = if index == 0 { 0.5 } else { -0.5 };
+            assert_eq!(output.realtime.ring.pop(), Some(head));
+            assert_eq!(output.realtime.ring.pop(), Some(head));
+            worker.execute_command(AudioCommand::SeekAndPlay(0.76)).unwrap();
+            assert!((worker.snapshot().position - 0.76).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn reused_output_loads_flac_oga_then_ogg_with_correct_ready_pcm_and_end() {
         let temp = tempfile::tempdir().unwrap();
         let mut output = prepared_output(&temp.path().join("device.wav"));
@@ -3858,9 +3887,10 @@ mod tests {
         worker.output = Some(output);
         for command in [
             AudioCommand::Seek(f64::NAN),
-            AudioCommand::SetVolume(1.1),
+            AudioCommand::SetVolume(3.981_072_f32.next_up()),
+            AudioCommand::SetVolume(f32::NAN),
             AudioCommand::Configure(PlaybackConfig {
-                buffer_frames: 65537,
+                buffer_frames: MAX_OUTPUT_BUFFER_FRAMES + 1,
                 ..Default::default()
             }),
         ] {
@@ -3872,6 +3902,15 @@ mod tests {
             let output = worker.output.as_ref().unwrap();
             assert!(output.realtime.running.load(Ordering::Acquire));
             assert_eq!(output.realtime.ring.len(), 2);
+        }
+        // Positive gain up to +12 dB is valid and must keep the prepared attack.
+        for gain in [1.1_f32, 3.981_072] {
+            worker.execute_command(AudioCommand::SetVolume(gain)).unwrap();
+            let status = worker.snapshot();
+            assert_eq!(status.volume, gain);
+            assert_eq!(status.state, PlaybackState::Playing);
+            assert_eq!(status.position, 0.25);
+            assert_eq!(worker.output.as_ref().unwrap().realtime.ring.len(), 2);
         }
     }
     #[test]

@@ -13,6 +13,50 @@ fn row(id: &str, name: &str) -> AudioRow {
 }
 
 #[test]
+fn first_search_and_retained_rows_request_thumbnails_without_scrolling() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.set_task_restoring(true);
+    ui.set_preserve_result_scroll(true);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_result_window_changed(move |first, count| seen.borrow_mut().push((first, count)));
+    let rows = |count: usize| {
+        (1..=count)
+            .map(|id| row(&id.to_string(), "sample.wav"))
+            .collect()
+    };
+
+    // No paint, timer, selection or pointer event has run.
+    publish_audio_rows(&ui, rows(200));
+    let height = ui.get_task_result_row_height().max(1.0);
+    let visible = (ui.get_task_result_visible_height().max(0.0) / height).ceil() as i32 + 1;
+    assert_eq!(&*requests.borrow(), &[(0, visible)]);
+
+    // The pending task position takes precedence over the old scroll owner.
+    ui.invoke_restore_result_window_viewport(-12.25 * height);
+    requests.borrow_mut().clear();
+    publish_audio_rows(&ui, rows(201));
+    assert_eq!(&*requests.borrow(), &[(12, visible)]);
+    assert_eq!(ui.get_task_result_scroll_y(), -12.25 * height);
+
+    // A smaller page cannot inherit an out-of-bounds window.
+    publish_audio_rows(&ui, rows(2));
+    assert_eq!(requests.borrow().last().unwrap().0, 0);
+
+    requests.borrow_mut().clear();
+    publish_audio_rows(&ui, Vec::new());
+    ui.set_list_waveforms_enabled(false);
+    publish_audio_rows(&ui, rows(12));
+    ui.set_remote_mode(true);
+    ui.set_list_waveforms_enabled(true);
+    ui.set_list_waveforms_server(false);
+    publish_audio_rows(&ui, rows(13));
+    assert!(requests.borrow().is_empty());
+}
+
+#[test]
 fn metadata_refresh_and_append_preserve_native_double_click_for_existing_ids() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = AppWindow::new().unwrap();

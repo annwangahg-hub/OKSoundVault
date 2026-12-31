@@ -628,6 +628,7 @@ fn pending_publication(controller: &Controller, ui: &AppWindow) -> u64 {
     let generation = controller.search_generation.load(Ordering::Acquire);
     *controller.search_publication.lock().unwrap() = Some(SearchPublication {
         generation,
+        preview_selection_generation: None,
         page: SearchPagePhase::Pending,
         pending_folders: None,
         expected_folders: None,

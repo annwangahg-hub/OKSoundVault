@@ -324,3 +324,85 @@ fn child_remote_loaded_waveform_priority() {
     *controller.selected.lock().unwrap() = None;
     finish(&fixture);
 }
+
+#[test]
+fn first_submitted_search_previews_silently_without_stealing_the_player() {
+    isolated("waveform_review::child_first_search_waveform");
+}
+
+#[test]
+fn first_description_search_keeps_silent_preview_when_broadened() {
+    isolated("waveform_review::child_broadened_first_search");
+}
+
+#[test]
+#[ignore = "isolated description search with a related keyword"]
+fn child_broadened_first_search() {
+    let fixture = fixture();
+    let ui = &fixture.ui;
+    let file = fixture.provider.search(&SearchRequest::default()).unwrap().results
+        .into_iter().find(|file| file.filename == "wind.wav").unwrap();
+    fixture.provider.update_metadata(
+        file.id,
+        &MetadataPatch { tags: Some("bell".into()), ..Default::default() },
+    ).unwrap();
+
+    // Only the related term matches. Live typing still must not load a source.
+    ui.set_query("~ 寺庙".into());
+    ui.invoke_search_requested(false);
+    wait_for(ui, |ui| {
+        !ui.get_searching() && ui.get_query() == "~ 寺庙 钟声" && ui.get_rows().row_count() == 1
+    });
+    assert!(!ui.get_has_selection());
+    assert_eq!(fixture.engine.handle().status().generation, 0);
+
+    ui.set_query("~ 寺庙".into());
+    ui.invoke_search_requested(true);
+    wait_for(ui, |ui| {
+        !ui.get_searching() && ui.get_query() == "~ 寺庙 钟声"
+            && ui.get_selected_name() == "wind.wav"
+            && ui.get_waveform_ready() && ui.get_audio_ready()
+    });
+    let status = fixture.engine.handle().status();
+    assert_eq!(status.state, PlaybackState::Ready);
+    assert_eq!(status.play_session_id, 0);
+    assert_eq!(ui.get_checked_count(), 0);
+    finish(&fixture);
+}
+
+#[test]
+#[ignore = "isolated cold-start waveform and selection regression"]
+fn child_first_search_waveform() {
+    let fixture = fixture();
+    let ui = &fixture.ui;
+    let controller = &fixture.controller;
+    ui.set_query("wind".into());
+    ui.invoke_search_requested(false);
+    wait_for(ui, |ui| !ui.get_searching() && ui.get_rows().row_count() == 1);
+    assert!(!ui.get_has_selection(), "typing should not load a source");
+    assert_eq!(fixture.engine.handle().status().generation, 0);
+
+    // Submit the same text after a live search. The list model may be retained.
+    ui.invoke_search_requested(true);
+    wait_for(ui, |ui| {
+        !ui.get_searching() && ui.get_selected_name() == "wind.wav"
+            && ui.get_waveform_ready() && ui.get_audio_ready()
+    });
+    assert_eq!(ui.get_selected_row(), 0);
+    assert_eq!(ui.get_checked_count(), 0);
+    let before = fixture.engine.handle().status();
+    assert_eq!(before.state, PlaybackState::Ready);
+    assert_eq!(before.position, 0.0);
+    assert_eq!(before.play_session_id, 0);
+    assert!(ui.get_waveform_image().size().width > 0);
+
+    ui.set_query("gore".into());
+    ui.invoke_search_requested(true);
+    let c = controller.clone();
+    wait_for(ui, move |ui| {
+        !ui.get_searching() && ui.get_rows().row_count() == 3 && fully_published(&c)
+    });
+    assert_eq!(ui.get_selected_name(), "wind.wav");
+    audio_unchanged(&before, &fixture.engine.handle().status());
+    finish(&fixture);
+}

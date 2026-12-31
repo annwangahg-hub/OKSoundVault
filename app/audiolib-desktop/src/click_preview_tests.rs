@@ -62,6 +62,8 @@ enum Phase {
     FinalPlaying,
     SeekInPlace,
     SeekLoaded,
+    RestartSame,
+    RestartOther,
     Complete,
 }
 
@@ -355,7 +357,7 @@ fn child_real_pointer_preview_modes() {
                     Phase::FinalPlaying if playing => {
                         state.playing_generation = status.generation;
                         state.stage_started = Instant::now();
-                        click_waveform(&ui, 0, 0.65)?;
+                        click_waveform(&ui, 0, 0.65, true)?;
                         state.phase = Phase::SeekInPlace;
                     }
                     Phase::SeekInPlace if playing && status.position >= 1.94 => {
@@ -364,13 +366,33 @@ fn child_real_pointer_preview_modes() {
                             return Err("First audition did not seek ahead of normal playback".into());
                         }
                         state.stage_started = Instant::now();
-                        click_waveform(&ui, 1, 0.7)?;
+                        click_waveform(&ui, 1, 0.7, true)?;
                         state.phase = Phase::SeekLoaded;
                     }
                     Phase::SeekLoaded if status.state == PlaybackState::Playing && status.generation > state.playing_generation
                         && status.file_path.as_ref().is_some_and(|path| path == Path::new(&records[1].file_path)) => {
                         if status.position < 2.09 || ui.get_selected_id() != records[1].id.to_string() {
                             return Err(format!("Second result started at the wrong position or identity: {status:?}"));
+                        }
+                        choose_list_option(&ui, "Single-click play");
+                        state.stage_started = Instant::now();
+                        state.playing_generation = status.generation;
+                        click_waveform(&ui, 1, 0.82, false)?;
+                        state.phase = Phase::RestartSame;
+                    }
+                    Phase::RestartSame if status.state == PlaybackState::Playing
+                        && status.generation > state.playing_generation => {
+                        if status.position > 0.6 || status.file_path.as_deref() != Some(Path::new(&records[1].file_path)) {
+                            return Err(format!("Repeated click failed to restart the second file: {status:?}"));
+                        }
+                        state.stage_started = Instant::now();
+                        state.playing_generation = status.generation;
+                        click_waveform(&ui, 0, 0.85, false)?;
+                        state.phase = Phase::RestartOther;
+                    }
+                    Phase::RestartOther if playing && status.generation > state.playing_generation => {
+                        if status.position > 0.6 || ui.get_selected_id() != records[0].id.to_string() {
+                            return Err(format!("Switch did not start the first file from zero: {status:?}"));
                         }
                         state.phase = Phase::Complete;
                         slint::quit_event_loop().ok();
@@ -412,7 +434,8 @@ fn owned_test_root(root: &Path) -> bool {
         })
 }
 
-fn click_waveform(ui: &AppWindow, index: usize, fraction: f32) -> Result<(), String> {
+fn click_waveform(ui: &AppWindow, index: usize, fraction: f32, seek: bool) -> Result<(), String> {
+    use slint::platform::{Key, WindowEvent};
     use i_slint_backend_testing::ElementHandle;
     let row = ui
         .get_rows()
@@ -429,6 +452,9 @@ fn click_waveform(ui: &AppWindow, index: usize, fraction: f32) -> Result<(), Str
         .ok_or("Missing fixture thumbnail")?;
     let origin = cell.absolute_position();
     let size = cell.size();
+    if seek {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Alt.into() });
+    }
     click_at(
         ui,
         slint::LogicalPosition::new(
@@ -436,6 +462,9 @@ fn click_waveform(ui: &AppWindow, index: usize, fraction: f32) -> Result<(), Str
             origin.y + size.height * 0.5,
         ),
     );
+    if seek {
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Alt.into() });
+    }
     Ok(())
 }
 
