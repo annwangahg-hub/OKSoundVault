@@ -198,7 +198,8 @@ struct Studio {
  if(multi)for(int j:{0,2,3,4,5,6,7})if(sources[j]==a[1]&&!pv[at(j,LOCK)])sources[j]=sources[1];
  const bool softPass=multi&&pv[ADAPT]&&!pv[SOLO]&&!pv[at(1,LOCK)]&&
   pv[at(4,MUTE)]&&pv[at(5,MUTE)]&&pv[at(6,MUTE)]&&pv[at(7,MUTE)];
- Voice z;z.start(routes,sources,48000,1,softPass);if(i&&micro)z.prepareBatch(randseed);Writer w[9];wstring prefix=dir+L"\\"+(i<9?L"0":L"")+to_wstring(i+1)+L"_";
+ Voice z;if(quick)z.quickCurve=quick->flight.curve;
+ z.start(routes,sources,48000,1,softPass);if(i&&micro)z.prepareBatch(randseed);Writer w[9];wstring prefix=dir+L"\\"+(i<9?L"0":L"")+to_wstring(i+1)+L"_";
  for(int j=0;j<9;j++)if(j==8||(!mixOnly&&printVoice(j))){
  string nm=j==8?"Mix":slots[j];if(!w[j].open(prefix+wstring(nm.begin(),nm.end())+L".wav",z.total))ok=false;}
  array<whoosh_print::Track,9> tracks;
@@ -824,15 +825,15 @@ void okw_strike_source(Studio*s,int j,Audio* audio){
  s->quick.strike[j]=*audio;
  s->quick.mask|=1u<<j;
 }
-Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int size=55,int offset=0,unsigned mask=0,int motion=100,int duck=4){
+Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int size=55,int offset=0,unsigned mask=0,
+               int motion=100,int duck=4,int direction=0,int distance=165,int doppler=100,int curve=0,int duration=0,int fps=0){
  try{
   if(!s||!s->media[1])return nullptr;
   Studio u;u.autoLayers=false;
   okw_put(&u,&s->media[1],1,s->bank.path[1]);
   u.powerPass();
   u.put(FXOFF,1); // Quick presets generate sources. Mix processing belongs in REAPER.
-  u.put(TIME,1200);u.put(SPEEDP,clamp(speed,50,200));
-  u.put(SYNCBEAT,0);u.put(SYNCFRAME,0);
+  u.put(SPEEDP,clamp(speed,50,200));
   impact=clamp(impact,0,100);
   double movement=clamp(motion,0,100)*.01;
   if(!impact&&!movement)movement=.01;
@@ -844,7 +845,6 @@ Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int s
    u.put(FADEINP,1);u.put(FADEOUTP,9);
   }
   u.put(MASS,clamp(size,0,100));
-  u.put(IMPACTSHIFT,100.*clamp(offset,quickOffsetMin(motion,speed),150)/lengthMs(u.snap()));
   u.put(DUCK,0);u.put(RECOVER,42.+114.*amount);
   u.put(BALANCE,amount==0?50:25.+44.*amount);
   u.put(WEIGHT,30.+43.*amount);u.put(SHARP,34.+31.*amount);
@@ -873,8 +873,19 @@ Job* okw_quick(Studio*s,int preview,int pitch,int pan,int speed,int impact,int s
    for(int j=4;j<8;j++)if(!(mask&(1u<<j)))u.put(at(j,MUTE),j!=6);
   }
   auto job=okw_snapshot(&u,preview);
-  if(job){job->mode=mode;job->movement=movement;job->quick=s->quick;job->quick.duckDb=clamp(duck,0,12);}
-  if(job){job->impactAmount=amount;job->balance=clamp(pan,-100,100)*.01;job->count=1;}
+  if(!job)return nullptr;
+  job->mode=mode;job->movement=movement;job->quick=s->quick;job->quick.duckDb=clamp(duck,0,12);
+  job->impactAmount=amount;job->balance=clamp(pan,-100,100)*.01;job->count=1;
+  setQuickTiming(job->v,motion,offset,duration,fps);
+  if(mode!=1){
+   job->quick.flight={clamp(direction,0,3),clamp(curve,-100,100),duration>0};
+   job->v[CLOSEST]=clamp(distance,25,1200)/100.;
+   job->v[DOP]=92.*clamp(doppler,0,150)/100.;
+   // The layered path also reads the standard engine's movement controls.
+   if(job->quick.flight.axial()){
+    job->v[PATH]=direction==2?4:5;job->v[CENTERED]=1;
+   }
+  }
   return job;
  }catch(...){return nullptr;}
 }

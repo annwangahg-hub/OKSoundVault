@@ -386,6 +386,48 @@ void testRingingPass(){
  assert(power(680,900,false)>power(680,900,true));
  assert(peakOf(body)>0 && peakOf(soloBus(body,out,v,true))==0.);
 }
+void testFlightControls(){
+ // Changing the curve changes approach/release speed continuously. Test the
+ // derivative used by the anti-alias kernel, including maximum Doppler.
+ for(int dir:{0,1,2,3})for(int curve:{-100,0,100})for(bool ring:{false,true}){
+  QuickFlight flight{dir,curve,true};
+  auto read=[&](double t,double dop){
+   return readFlight(t,flight.travel(t,.2),flight,ring,.2,.08,.32*dop,.052,.335*dop);
+  };
+  assert(abs(read(0.,1.).time)<1.e-12);
+  double last=-10.;
+  for(int k=-400;k<=400;k++){
+   double t=k*.001,h=1.e-6;
+   auto dry=read(t,0.),p=read(t,1.38);
+   assert(abs(dry.time-t)<1.e-12&&dry.rate==1.);
+   assert(p.time>last&&p.rate>0.&&isfinite(p.rate));
+   assert(abs((read(t+h,1.38).time-read(t-h,1.38).time)/(2*h)-p.rate)<1.e-7);
+   if(dir==2)assert(p.rate>=1.&&p.pan==0.);
+   if(dir==3)assert(p.rate<=1.&&p.pan==0.);
+   last=p.time;
+  }
+  auto a=flight.travel(-.2,.2),b=flight.travel(.2,.2);
+  if(curve)assert((b.speed-a.speed)*curve>0.);
+ }
+}
+void testQuickTiming(){
+ for(int speed:{50,100,200})for(int fps:{0,24,25,30,50,60})for(int m:{0,50,100}){
+  auto v=defaults();v[SPEEDP]=speed;
+  int rate=fps?fps:1000;
+  for(int count:{(240*rate+999)/1000,rate*4})for(int offset:{-150,45,150}){
+   setQuickTiming(v,m,offset,count,fps);
+   double ms=lengthMs(v),actual=ms*v[IMPACTSHIFT]*.01;
+   assert(int(48*ms+.5)==48000*count/rate);
+   double hit=ms*(180+3*m)*.001+actual;
+   assert(hit>=2.-1.e-8&&hit<=ms-2.+1.e-8);
+   int first=max(-150,2-count*(180+3*m)/rate);
+   int last=min(150,count*(820-3*m)/rate-2);
+   assert(abs(actual-clamp(offset,first,last))<1.e-8);
+  }
+  setQuickTiming(v,m,45,0,fps);
+  assert(lengthMs(v)==120000./speed);
+ }
+}
 void testPassPoint(){
  for(double beta:{0.,.15,.335}){
   double last=-1.;
@@ -413,13 +455,15 @@ int main(){
  testStableSpace();
  testFlightSide();
  testPassPoint();
+ testFlightControls();
+ testQuickTiming();
  testRingingPass();
  testProject();
  testSidechain();
- assert(quickOffsetMin(0,200)==-106);
- assert(quickOffsetMin(0,100)==-150);
+ assert(quickTiming(0,200).minimum()==-106);
+ assert(quickTiming(0,100).minimum()==-150);
  for(int m=0;m<=100;m++)for(int speed=50;speed<=200;speed++){
-  int lo=quickOffsetMin(m,speed);
+  int lo=quickTiming(m,speed).minimum();
   double base=(21600.+360.*m)/speed;
   assert(lo>=-150&&base+lo>=2.&&(lo==-150||base+lo<3.));
   assert(base+150.<120000./speed);

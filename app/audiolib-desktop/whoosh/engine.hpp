@@ -159,15 +159,36 @@ void vary(Params&v,U&s,int only=-1){
  if(only<0&&!v[LOCKPATH]){v[PATH]=s%7;v[RANGE]=4+12*(1+noise(s));v[REV]=s&1;}
 }
 struct Point{double x,y;};
-// Quick pass is 1200 ms at 100%. Leave the initial 2 ms for attack shaping.
-// Integral arithmetic keeps the drag limits in sync with the UI at exact ms.
-int quickOffsetMin(int motion,int speed){
- return max(-150,2-(21600+360*clamp(motion,0,100))/clamp(speed,50,200));
-}
 double lengthMs(const Params&v){
  if(v[SYNCFRAME])return 1000*v[FRAMECOUNT]/v[FRAMERATE];
  if(v[SYNCBEAT])return 60000*v[BEATS]/v[TEMPO];
  return v[TIME]*100./v[SPEEDP];}
+// Keep the timebase rational until Voice::start rounds to a sample. The
+// marker and the two drag limits share the same 2 ms margin as the UI.
+struct QuickTiming {
+ int numerator,denominator,anchor;
+ int minimum()const{return max(-150,2-numerator*anchor/(1000*denominator));}
+ int maximum()const{return min(150,numerator*(1000-anchor)/(1000*denominator)-2);}
+};
+QuickTiming quickTiming(int motion,int speed,int duration=0,int fps=0){
+ int anchor=180+3*clamp(motion,0,100);
+ if(duration<=0)return {120000,clamp(speed,50,200),anchor};
+ switch(fps){
+ case 24:case 25:case 30:case 50:case 60:
+  return {1000*clamp(duration,(240*fps+999)/1000,4*fps),fps,anchor};
+ default:return {clamp(duration,240,4000),1,anchor};
+ }
+}
+void setQuickTiming(Params&v,int motion,int offset,int duration,int fps){
+ auto time=quickTiming(motion,int(v[SPEEDP]),duration,fps);
+ // Set only the private job, outside the advanced editor's 96-frame and
+ // ±40% shift limits. A long fixed clip still has independent pass speed.
+ v[SYNCBEAT]=0;v[SYNCFRAME]=duration>0&&time.denominator>1;
+ if(v[SYNCFRAME]){
+  v[FRAMERATE]=time.denominator;v[FRAMECOUNT]=time.numerator/1000;
+ }else v[TIME]=duration>0?time.numerator*v[SPEEDP]/100.:1200.;
+ v[IMPACTSHIFT]=100.*clamp(offset,time.minimum(),time.maximum())/lengthMs(v);
+}
 double passTime(const Params&v,double t){
  double c=v[PASSAT]*.01;
  double z=t<c?t/c:(1-t)/(1-c);
@@ -624,7 +645,13 @@ struct Rush{
 };
 struct Voice{
  bool fastPass=false;
+ int quickCurve=0;
  Point motion(double t)const{
+  // The multi-layer pass must start, cross and end on its original frames.
+  if(quickCurve){
+   double p=v[PASSAT]*.01,span=t<p?p:1.-p,z=(t-p)/span;
+   t+=.008*quickCurve*span*z*z*(1.-abs(z));
+  }
   if(!fastPass||v[PATH]!=0)return route(v,t);
   // Monotone log warp with a common derivative at closest approach.
   double p=v[PASSAT]*.01,span=t<p?p:1-p;

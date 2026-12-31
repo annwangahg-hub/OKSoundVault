@@ -11,7 +11,7 @@ use std::{
 #[test]
 fn desktop_executable_loads_before_initializing_user_data() {
     // --version exits before loading preferences, opening a library or audio.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_AudioLibExplorer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_OKSoundVault"))
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -41,6 +41,6 @@ fn desktop_executable_loads_before_initializing_user_data() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        concat!("AudioLibExplorer ", env!("CARGO_PKG_VERSION"))
+        concat!("OKSoundVault ", env!("CARGO_PKG_VERSION"))
     );
 }

@@ -2161,7 +2161,30 @@ void sharedContact(array<Track*,8>& lanes,const Params& v,const array<Audio,8>& 
   hitTrack[i].l+=u*f.l;hitTrack[i].r+=u*f.r;
  }
 }
-void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sources,unsigned matchedMask=0,double impulse=-1.){
+struct QuickFlight {
+ int direction=0,curve=0;
+ bool fixed=false;
+ bool axial()const{return direction==2||direction==3;}
+ double width(const Params& v)const{
+  double w=(.15+.085*sat(v[MASS]*.01))*100./max(1.,v[SPEEDP]);
+  if(fixed)w*=sqrt(lengthMs(v)*v[SPEEDP]/120000.);
+  return w;
+ }
+ struct Travel {double position,speed;};
+ // One smooth, monotonic spatial clock, pinned at contact. Speed is the
+ // exact derivative, so the sample reader can use its correct bandwidth.
+ Travel travel(double t,double width)const{
+  if(!curve)return {t,1.};
+  double r=t/sqrt(t*t+.36*width*width),k=.0054*curve;
+  return {t*(1.+k*r),1.+k*r*(2.-r*r)};
+ }
+ double envelopeTime(double position)const{
+  if(!axial())return position;
+  bool nearSide=direction==2?position<0.:position>0.;
+  return position*(nearSide?.78:3.);
+ }
+};
+void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sources,unsigned matchedMask=0,double impulse=-1.,const QuickFlight& flight={}){
  int n=int(body.size()),center=int(n*v[PASSAT]*.01);
  array<Track*,8> lane{};lane[1]=&body;
  ContactModes modes;ImpactColour colour;
@@ -2247,7 +2270,7 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
  }
  // Integrate the radial velocity on both sides of the pass. Keep the
  // attack anchored to its authored time, including individual offsets.
- Voice motion;motion.v=v;motion.fastPass=true;
+ Voice motion;motion.v=v;motion.fastPass=true;motion.quickCurve=flight.curve;
  if(v[LINKDIST])motion.v[CLOSEST]=clamp(v[CLOSEST]*v[SPEEDP]*.01,.2,12.);
  // Air leads the object, texture trails slightly, wake travels wider.
  // Warp time monotonically with fixed endpoints on the authored path.
@@ -2387,7 +2410,7 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
   else for(int i=lo;i<hi;i++)if(key[i]>=high*.19){strike=i;break;}
  }
  // Reuse the manual mixer curves and the same path as the moving Body.
- Voice mixer;mixer.v=v;mixer.fastPass=true;mixer.sr=48000;
+ Voice mixer;mixer.v=v;mixer.fastPass=true;mixer.sr=48000;mixer.quickCurve=flight.curve;
  if(v[LINKDIST])mixer.v[CLOSEST]=clamp(v[CLOSEST]*v[SPEEDP]*.01,.2,12.);
  for(int k=0;k<4;k++){int j=(int(v[FIRST])-1+k)%4;if(audible(v,j))mixer.order[j]=mixer.active++;}
  double nearM=mixer.v[CLOSEST];Point prev=mixer.motion(0);
@@ -2830,6 +2853,18 @@ void independent(Track&body,Accents&out,const Params&v,const array<Audio,8>&sour
  }
  if(v[ADAPT]&&!v[SOLO]&&!audible(v,4)&&!audible(v,5)&&!audible(v,6)&&!audible(v,7))
   broadPass(lane,v,center);
+ // An independently chosen Punch uses this layered path. For a head-on
+ // arrival let the wind settle at contact. Departure does the converse.
+ // Only touch the four flight lanes, regardless of the selected hit bus.
+ if(flight.axial()){
+  double width=flight.width(v);
+  for(int i=0;i<n;i++){
+   double t=flight.travel((i-center)/48000.,width).position;
+   double excess=max(0.,(flight.direction==2?t:-t)/(.4*width));
+   double gain=exp(-.5*excess*excess)*sat(min(i,n-1-i)/min(720.,.04*n));
+   for(int j=0;j<4;j++)scale((*lane[j])[i],gain);
+  }
+ }
 }
 // Quick mode: a dedicated Punch carries its own transient and sustain.
 // Read once at constant pitch. Never gate the passing air with this layer.
@@ -2859,7 +2894,7 @@ Track naturalPunch(const Sample&w,const Params&v,int n){
 }
 // Rebuild a smooth fly-by from a ringing decay. Measure the stereo energy
 // on both sides of contact without introducing delayed copies of the source.
-void flightContour(Track& x,int center,double width){
+void flightContour(Track& x,int center,double width,const QuickFlight& flight){
  // Preserve the recorded waveform. The midrange carries the full pass,
  // while the source's upper detail is exposed only near closest approach.
  auto bass=bandBase(x,96.),body=bandBase(x,1150.);
@@ -2879,7 +2914,7 @@ void flightContour(Track& x,int center,double width){
   auto level=smooth(power,1440);
   double floorPower=*max_element(level.begin(),level.end())*.001;
   for(int i=0;i<n;i++){
-   double t=(i-center)/48000.;
+   double t=flight.envelopeTime(flight.travel((i-center)/48000.,width).position);
    double u=t/(width*spread*(t<0?.89:1.06));
    double gain=exp(-.5*u*u)*sat(min(i,n-1-i)/960.);
    double rms=sqrt(max(0.,level[i])+floorPower+1.e-16);
@@ -2903,6 +2938,25 @@ PassPoint passPoint(double t,double nearTime,double beta){
  double range=sqrt(nearTime*nearTime+emitted*emitted);
  double radial=emitted/range;
  return {emitted,1./(1.+beta*radial),radial,nearTime/range};
+}
+// Apply the propagation delay only. With Doppler at zero, moving the
+// spatial envelope must not varispeed the recording or distort its pitch.
+PassPoint readFlight(double t,QuickFlight::Travel path,const QuickFlight& flight,
+                     bool ring,double width,double turn,double bend,double nearTime,double beta){
+ double z=path.position;
+ PassPoint p;
+ if(flight.axial()){
+  // Approach comes to rest at the listener. Departure accelerates away.
+  double sign=flight.direction==2?1.:-1.;
+  double amount=.5*(ring?beta:bend);
+  p={z+amount*(sign*z-turn*log(cosh(z/turn))),1.+amount*(sign-tanh(z/turn)),0.,1.};
+ }else if(ring)p=passPoint(z,nearTime,beta);
+ else p={z-bend*turn*log(cosh(z/turn)),1.-bend*tanh(z/turn),.72*tanh(2.*z/width),1.};
+ if(flight.curve){
+  p.time=t+(p.time-z);
+  p.rate=1.+(p.rate-1.)*path.speed;
+ }
+ return p;
 }
 // Extract recorded stereo detail before panning. A channel level imbalance
 // is not ambience: subtract the part of Side explained by Mid in each band.
@@ -3001,11 +3055,12 @@ Track flightLow(const Track& x,double hz){
 }
 // Preserve Mid. Keep bass on the actual fly-by path instead of allowing a
 // short vibration in one microphone to swing the low end across the listener.
-void alignFlightBass(Track& x,int center,double nearTime,double beta,double breadth){
+void alignFlightBass(Track& x,int center,double nearTime,double beta,double breadth,
+                     const QuickFlight& flight={},double width=.197){
  Track offset(x.size());
  for(int i=0;i<int(x.size());i++){
   auto f=x[i];
-  double pan=breadth*passPoint((i-center)/48000.,nearTime,beta).pan;
+  double pan=breadth*passPoint(flight.travel((i-center)/48000.,width).position,nearTime,beta).pan;
   double slope=pan/(1.+sqrt(max(0.,1.-pan*pan)));
   offset[i].l=.5*((f.r-f.l)-slope*(f.l+f.r));
  }
@@ -3071,11 +3126,16 @@ void continuousFlight(Track& x,int center,double width){
  }
 }
 // Quick Whoosh uses a single continuous read per distinct recording.
-bool cleanSweep(Track&body,Accents&out,const Params&v,const array<Audio,8>&src,unsigned mask){
+bool cleanSweep(Track&body,Accents&out,const Params&v,const array<Audio,8>&src,unsigned mask,const QuickFlight& flight={}){
  int n=int(body.size()),center=int(n*v[PASSAT]*.01);
  if(n<64||!src[1])return false;
  for(auto&layer:out)layer.assign(n,{});
- double width=(.15+.085*sat(v[MASS]*.01))*100./max(1.,v[SPEEDP]);
+ // Distance broadens the pass and reduces its angular speed. 1.65 m and
+ // 100% Doppler reproduce the calibrated quick preset at its original rate.
+ double depth=pow(v[CLOSEST]/1.65,.42);
+ double width=flight.width(v)*pow(depth,.36);
+ double breadth=flight.axial()?0.:clamp(v[PAN]*.01/sqrt(depth),0.,.97);
+ double dop=clamp(v[DOP]*.01,0.,1.38);
  for(int j:{1,0,2,3}){
   if(!audible(v,j)||!src[j]||(j!=1&&!(mask&(1u<<j))))continue;
   if(j!=1&&src[j]==src[1])continue;
@@ -3092,7 +3152,7 @@ bool cleanSweep(Track&body,Accents&out,const Params&v,const array<Audio,8>&src,u
   }
   // Skip the attack only if the following resonance can sustain a pass.
   // Otherwise preserve the strongest region, including short or quiet clips.
-  double bend=.32*sat(v[DOP]*.01),turn=.40*width;
+  double bend=.32*dop,turn=.40*width*depth;
   auto clockAt=[&](double t){return t-bend*turn*log(cosh(t/turn));};
   int start=anchor+span,tail=start+int(step*48000.*(clockAt(1.32*width)-clockAt(-2.22*width)));
   bool ring=false;
@@ -3104,25 +3164,25 @@ bool cleanSweep(Track&body,Accents&out,const Params&v,const array<Audio,8>&src,u
    }
    ring=anchor>=3*span&&before<.10*best&&after>.002*best;
   }
-  if(ring){bend=.47*sat(v[DOP]*.01);turn=.32*width;}
+  if(ring){bend=.47*dop;turn=.32*width*depth;}
   double pivot=ring?start-step*48000.*clockAt(-2.22*width):anchor;
-  const double nearTime=.26*width,beta=.335*sat(v[DOP]*.01);
+  const double nearTime=.26*width*depth,beta=.335*dop;
   Track x(n);
   for(int i=0;i<n;i++){
    double t=(i-center)/48000.-(j==3?.58*width:0.);
-   auto point=ring?passPoint(t,nearTime,beta):
-      PassPoint{clockAt(t),1.-bend*tanh(t/turn),0.,1.};
+   auto path=flight.travel(t,width);
+   auto point=readFlight(t,path,flight,ring,width,turn,bend,nearTime,beta);
    double pos=pivot+point.time*48000.*step;
    if(pos<0||pos>=count)continue;
    double side=0,rate=step*point.rate;
    // Use a longer anti-alias kernel for a direct high-rate source sweep.
    double mid=ring?sampleAt<56>(w,pos,rate,0,count,&side):sampleAt(w,pos,rate,0,count,&side);
    double fade=sat(min(pos,count-pos)/min(.025*w.hz,.12*count));
-   double u=t/(width*(t<0?.88:1.48));
+   double u=flight.envelopeTime(path.position)/(width*(t<0?.88:1.48));
    double gain=fade*(ring?sat((pos-start)/(.055*w.hz)):exp(-.5*u*u));
    x[i]={(mid-side)*gain,(mid+side)*gain};
   }
-  if(ring)flightContour(x,center,width);
+  if(ring)flightContour(x,center,width,flight);
   vector<double> space;
   if(ring&&!w.side.empty()&&v[PAN]>0.)space=flightSide(x);
   auto low=bandBase(x,j==0?410.:220.);
@@ -3133,10 +3193,10 @@ bool cleanSweep(Track&body,Accents&out,const Params&v,const array<Audio,8>&src,u
    auto f=x[i],b=low[i];
    double m=.5*(f.l+f.r)+bias*.5*(b.l-b.r);
    double s=.28*(f.r-f.l-b.r+b.l);
-   double u=(i-center)/(48000.*width);
-   auto point=ring?passPoint((i-center)/48000.,nearTime,beta):
-      PassPoint{0.,1.,.72*tanh(2.*u),1.};
-   double pan=sat(v[PAN]*.01)*point.pan;
+   double t=flight.travel((i-center)/48000.,width).position;
+   double u=flight.curve?t/(width*depth):(i-center)/(48000.*width*depth);
+   auto point=ring?passPoint(t,nearTime,beta):PassPoint{0.,1.,.72*tanh(2.*u),1.};
+   double pan=breadth*point.pan;
    // A gentle distance law complements the existing source envelope.
    double level=.40+.60*point.proximity;
    m*=level;s*=level;
@@ -3145,8 +3205,12 @@ bool cleanSweep(Track&body,Accents&out,const Params&v,const array<Audio,8>&src,u
   }
   addStableSpace(x,space);
   if(ring){
-   if(!space.empty())alignFlightBass(x,center,nearTime,beta,sat(v[PAN]*.01));
+   if(!space.empty())alignFlightBass(x,center,nearTime,beta,breadth,flight,width);
    continuousFlight(x,center,width);
+  }
+  if(flight.fixed||flight.curve||flight.axial()||v[CLOSEST]!=1.65||v[DOP]!=92.){
+   // A fixed, short time window can cut through a sustained recording.
+   for(int i=0;i<n;i++)scale(x[i],sat(min(i,n-1-i)/min(720.,.04*n)));
   }
   double g=min(36.,sqrt((j==1?.027:j==0?.014:.004)/max(1.e-15,maxEnergy(x))));
   for(auto&f:x)scale(f,g);
@@ -3574,6 +3638,7 @@ struct QuickMix {
  array<Audio,8> strike{};
  unsigned mask=0;
  int duckDb=4;
+ QuickFlight flight{};
 };
 
 Track soloBus(const Track& body,const Accents& parts,const Params& v,bool hits){
@@ -3660,6 +3725,7 @@ void writeQuickRpp(FILE* r,const Params& v,int mode,const DuckCurve& curve,int f
 }
 void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide guide={},const Sample*src=nullptr,const array<Audio,8>*sources=nullptr,unsigned matchedMask=0,double balance=0.,double impulse=-1.,int mode=-1,double movement=1.,const QuickMix* quick=nullptr){
  auto&mix=tracks[8];
+ const QuickFlight flight=quick?quick->flight:QuickFlight{};
  bool directPunch=false,clean=false;
  double gain=1.,ceiling=min(.87,pow(10.,v[CEILING]/20.));
  for(int j=0;j<8;j++){
@@ -3717,7 +3783,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
     const bool fromRecording=generatedHit&&hitSrc[1]&&recordedContact(punch,*hitSrc[1],v,impulse,&ignition);
     if(generatedHit&&!fromRecording)
      defineContact(punch,v,impulse);
-    if(mode==0)clean=cleanSweep(stem,*extra,v,*sources,matchedMask);
+    if(mode==0)clean=cleanSweep(stem,*extra,v,*sources,matchedMask,flight);
     if(clean){
      auto strength=[&](Track&x){
       if(movement>=1.)return;
@@ -3736,7 +3802,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
     else if(punch.empty()){
      Params fallback=v;
      if(quick&&mode==2)fallback[DUCK]=0;
-     independent(stem,*extra,fallback,*sources,matchedMask,impulse);
+     independent(stem,*extra,fallback,*sources,matchedMask,impulse,flight);
     }
     else{
      Params motion=v;
@@ -3745,17 +3811,17 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
      if(mode==1){
       for(auto&layer:*extra)layer.assign(stem.size(),{});
       fill(stem.begin(),stem.end(),Frame{});
-     }else if(generatedHit&&cleanSweep(stem,*extra,v,*sources,matchedMask)){
+     }else if(generatedHit&&cleanSweep(stem,*extra,v,*sources,matchedMask,flight)){
       // Keep the chosen pure motion take when an auto hit is switched on.
       clean=true;
-     }else independent(stem,*extra,motion,*sources,matchedMask&~64u,impulse);
+     }else independent(stem,*extra,motion,*sources,matchedMask&~64u,impulse,flight);
      // Fade in the existing Hybrid motion path progressively. At zero
      // impact the motion output must meet the clean preset continuously.
      double wet=sat(impulse*2.);
      wet=wet*wet*(3.-2.*wet);
      if(!clean&&mode==2&&wet<1.){
       Track dry(stem.size());Accents parts;
-      if(cleanSweep(dry,parts,v,*sources,matchedMask)){
+      if(cleanSweep(dry,parts,v,*sources,matchedMask,flight)){
        auto blend=[&](Track&x,const Track&y){
         for(size_t i=0;i<x.size();i++){
          x[i].l=x[i].l*wet+y[i].l*(1.-wet);
@@ -3802,6 +3868,13 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
      for(auto&f:punch)scale(f,g);
      (*extra)[1]=std::move(punch);
      directPunch=true;
+    }
+    // Mirror the flight buses before summing, keeping the hit placement,
+    // timbre, playback order and the alignment of all stems intact.
+    if(flight.direction==1){
+     auto mirror=[](Track& x){for(auto& f:x)swap(f.l,f.r);};
+     mirror(stem);
+     for(int k=0;k<7;k++)if(layerIds[k]<4)mirror((*extra)[k]);
     }
    }
    else makeAccents(stem,*extra,v[PASSAT]*.01,sat((100.-v[CHARACTER])*.02),src,&v);

@@ -2,6 +2,13 @@
 
 Windows x64 音效素材管理器，基于 [AudioLib Explorer v1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.10) 修改。独立发行版，与上游项目无隶属关系。保留原作者及第三方版权声明。
 
+## v1.0.38 · Windows x64
+
+- 音效库开启自动试听后，单击条目或小波形从头播放，同一条再次点击也会重播。按住 Alt 单击小波形可从指定位置试听。
+- 首次搜索会加载可见结果的波形。滚动时，包含「≈ 描述」的整行搜索栏保持可见。
+- OKWhoosh 跟随当前素材切换，锁定的声部保留。可调整运动方向和距离。生成后锁定声部，生成库会按「原声名_OKWHOOSH_Whoosh_001.wav」或「原声名_OKWHOOSH_Impact_001.wav」分别递增保存。
+- 在生成库中按文件名搜索，点击波形定位试听，直接拖入 REAPER。修复发送工程时弹出 REAPER Usage 的问题。
+
 ## v1.0.37 · Windows x64
 
 - 在 OKWhoosh 的 Hybrid 模式下，直接拖动波形上的撞击落点。用 Solo Whoosh 和 Solo Impact 分别听两组声音，锁定满意的一组后可单独替换另一组素材。

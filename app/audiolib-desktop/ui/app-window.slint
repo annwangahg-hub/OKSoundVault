@@ -39,6 +39,7 @@ export { ThemePreview }
 export { RulerTick }
 
 export struct WhoItem { left:float, top:float, span:float, tall:float, tint:color, label:string, style:int, alignment:int }
+export struct WhoSaved { name: string, kind: string, wave: image, wave-state: int, }
 export struct AudioRow {
     search-meta: string,
     id: string,
@@ -1790,6 +1791,204 @@ component FxKey inherits Rectangle {
     touch := TouchArea {clicked => {root.clicked();}}
 }
 
+// Only commit complete values. Partial input such as "-" or "0." must not
+// trigger a render, and external changes (reset / take recall) replace the draft.
+component PassStepper inherits Rectangle {
+    in property <string> label;
+    in property <string> unit;
+    in property <int> value;
+    in property <int> low;
+    in property <int> high;
+    in property <bool> meters;
+    in property <bool> automatic;
+    callback submit(int);
+    private property <string> display: root.meters
+        ? "\{floor(root.value / 100)}.\{floor(mod(root.value, 100) / 10)}\{mod(root.value, 10)}" : "\{root.value}";
+    changed display => { field.text = root.display; field.dirty = false; }
+    function apply(n: int) {
+        let next = clamp(n, root.low, root.high);
+        field.dirty = false;
+        if root.automatic || next != root.value { root.submit(next); }
+        field.text = root.display;
+    }
+    function commit() {
+        if !field.dirty { return; }
+        if field.text.is-float() {
+            root.apply(round(field.text.to-float() * (root.meters ? 100 : 1)));
+        } else { field.dirty = false; field.text = root.display; }
+    }
+    HorizontalLayout {
+        spacing: 3px;
+        FxKey { width: 24px; caption: "−"; clicked => { root.apply(root.value - 1); } }
+        Rectangle {
+            horizontal-stretch: 1; min-width: 44px; clip: true;
+            background: #191f24; border-radius: 4px;
+            border-color: field.has-focus ? #85cfc3 : transparent; border-width: 1px;
+            HorizontalLayout {
+                padding-left: 2px; padding-right: 4px;
+                field := TextInput {
+                    property <bool> dirty;
+                    single-line: true; horizontal-stretch: 1; min-width: 0px;
+                    accessible-label: root.label + " " + root.unit;
+                    text: root.display; font-size: 14px; font-weight: 600; color: #8ce0d1;
+                    vertical-alignment: center; horizontal-alignment: center;
+                    selection-background-color: #83cfc4; selection-foreground-color: #171a1e;
+                    edited => { self.dirty = true; }
+                    accepted => { root.commit(); }
+                    changed has-focus => { if self.has-focus { self.select-all(); } else { root.commit(); } }
+                }
+                Text { text: root.unit; color: #a7b4bf; font-size: 12px; vertical-alignment: center; }
+            }
+        }
+        FxKey { width: 24px; caption: "+"; clicked => { root.apply(root.value + 1); } }
+    }
+}
+
+component PassParameter inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <string> unit;
+    in property <int> value;
+    in property <int> low;
+    in property <int> high;
+    in property <bool> meters;
+    callback submit(int);
+    horizontal-stretch: 1; min-width: 128px;
+    background: #24292f; border-radius: 6px;
+    Text { x: 8px; y: 3px; height: 21px; text: root.label; font-size: 13px; color: #d5dfdf; vertical-alignment: center; }
+    Text { x: 0px; y: 3px; width: parent.width - 8px; height: 21px; text: root.hint;
+        font-size: 12px; color: #a7b4bf; vertical-alignment: center; horizontal-alignment: right; }
+    PassStepper {
+        x: 6px; y: 27px; width: parent.width - 12px; height: 26px;
+        label: root.label; unit: root.unit; low: root.low; high: root.high;
+        value: root.value; meters: root.meters;
+        submit(n) => { root.submit(n); }
+    }
+}
+
+component PassLibrary inherits Rectangle {
+    in property <[WhoSaved]> saved;
+    in property <color> wave-ink;
+    in property <color> active-ink;
+    in property <float> progress;
+    private property <length> row-height: 56px;
+    private property <int> first-row: max(0, floor(-saved-list.viewport-y / root.row-height));
+    private property <int> visible-rows: ceil(saved-list.visible-height / root.row-height) + 1;
+    callback window-changed(int, int);
+    callback seek(int, float);
+    changed first-row => { root.window-changed(root.first-row, root.visible-rows); }
+    changed visible-rows => { root.window-changed(root.first-row, root.visible-rows); }
+    in property <int> playing;
+    in-out property <int> kind;
+    in-out property <string> query;
+    callback action(int, int);
+    callback back();
+    callback advanced();
+    callback collapse();
+
+    function refresh(force: int) {
+        search-delay.running = false;
+        saved-list.viewport-y = 0px;
+        root.action(33, force);
+    }
+    search-delay := Timer {
+        interval: 180ms; running: false;
+        triggered => { root.refresh(0); }
+    }
+    HorizontalLayout {
+        x: 0px; y: 7px; height: 30px; spacing: 6px;
+        Text { text: "生成库"; font-size: 19px; font-weight: 700; color: #86d7cb; vertical-alignment: center; }
+        Text { text: root.saved.length + " 个 WAV"; horizontal-stretch: 1; color: #a7b4bf; font-size: 13px; vertical-alignment: center; }
+        FxKey { width: 94px; caption: "返回生成"; lit: true; clicked => { root.back(); } }
+        FxKey { width: 64px; caption: "高级"; clicked => { root.advanced(); } }
+        FxKey { width: 64px; caption: "收起"; clicked => { root.collapse(); } }
+    }
+    filters := HorizontalLayout {
+        x: 0px; y: 46px; height: max(32px, 28px * Theme.ui-scale); spacing: 6px;
+        for label[i] in ["全部", "Whoosh", "Impact"]: FxKey {
+            width: 80px; caption: label; lit: root.kind == i;
+            clicked => { if root.kind != i { root.kind = i; root.refresh(0); } }
+        }
+        LineEdit {
+            min-width: 120px; horizontal-stretch: 1;
+            input-label: "搜索生成库文件名"; placeholder-text: "按文件名搜索生成库";
+            text <=> root.query;
+            edited => { search-delay.running = true; search-delay.restart(); }
+            accepted => { if search-delay.running { root.refresh(0); } }
+        }
+        if root.query != "": FxKey { width: 56px; caption: "清空"; clicked => { root.query = ""; root.refresh(0); } }
+        FxKey { width: 64px; caption: "刷新"; clicked => { root.refresh(1); } }
+        FxKey { width: 104px; caption: "打开文件夹"; clicked => { root.action(34, 0); } }
+    }
+    Rectangle {
+        x: 0px; y: filters.y + filters.height + 8px;
+        width: parent.width; height: parent.height - self.y; clip: true;
+        background: #12181b; border-radius: 5px;
+        saved-list := ListView {
+            visible: root.saved.length > 0; viewport-width: self.visible-width;
+            accessible-role: list; accessible-label: "已保存的 WAV";
+            for item[i] in root.saved: Rectangle {
+                width: saved-list.visible-width; height: root.row-height;
+                accessible-role: list-item; accessible-label: item.kind + " " + item.name;
+                background: root.playing == i ? #25413e : mod(i, 2) == 0 ? #20262b : #1c2126;
+                HorizontalLayout {
+                    padding: 6px; spacing: 8px;
+                    Text {
+                        width: 76px; text: item.kind; font-size: 13px; font-weight: 600;
+                        color: item.kind == "Impact" ? #ffce78 : #86d7cb;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; min-width: 0px;
+                        Text {
+                            x: 0px; width: max(0px, wave.x - 12px);
+                            text: item.name; color: #edf0f4; font-size: 13px;
+                            vertical-alignment: center; overflow: elide;
+                            Tooltip { text: @markdown("\{item.name}"); }
+                        }
+                        wave := Rectangle {
+                            x: parent.width - self.width - 12px;
+                            width: min(496px, parent.width * 0.44);
+                            if item.wave-state == 1: Image {
+                                width: parent.width; height: parent.height - 6px; y: 3px;
+                                source: item.wave; image-fit: fill; image-rendering: pixelated;
+                                colorize: root.playing == i ? root.active-ink : root.wave-ink;
+                            }
+                            if item.wave-state != 1: Rectangle {
+                                y: parent.height / 2; height: 2px;
+                                width: parent.width * (item.wave-state == 3 ? 0.4 : 1);
+                                background: Theme.strong-border;
+                            }
+                            if root.playing == i && root.progress >= 0: Rectangle {
+                                width: 2px; height: parent.height;
+                                x: clamp(root.progress, 0, 1) * (parent.width - self.width);
+                                background: #ffffff;
+                                animate x { duration: 80ms; easing: linear; }
+                            }
+                        }
+                        // The same gesture owner as the main sound library. A drag
+                        // from the waveform must never double as a seek on release.
+                        ResultRowHit {
+                            record: { id: item.kind + "/" + item.name, wave-state: item.wave-state };
+                            single-click-play: true; waveform-seek: true;
+                            wave-left: wave.x; wave-width: wave.width;
+                            mouse-cursor: self.seek-hover ? crosshair : grab;
+                            drag => { root.action(37, i); }
+                            row-click(toggle, range, play) => { if play { root.action(35, i); } }
+                            seek(fraction) => { root.seek(i, fraction); }
+                        }
+                    }
+                    FxKey { width: 68px; caption: "定位"; clicked => { root.action(36, i); } }
+                }
+            }
+        }
+        if root.saved.length == 0: Text {
+            text: root.query != "" || root.kind != 0 ? "没有匹配的 WAV，请更换分类或搜索词" : "锁定 Whoosh 或 Impact 后，对应的 WAV 会自动保存到这里";
+            color: #a7b4bf; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
 export struct DesignRow {
     role: string, short: string, matched: bool, file: string, note: string, muted: bool, params: [string],
 }
@@ -2075,7 +2274,7 @@ export component AppWindow inherits Window {
     in-out property <bool> ai-visible: false;
     in-out property <bool> ai-collapsed: false;
     private property <length> ai-restore-reserve: root.ai-visible && root.ai-collapsed && !Theme.modern-style ? ai-summary.width + 8px * Theme.ui-scale : 0px;
-    private property <length> ai-restore-y: ai-panel.y + (Theme.modern-style ? studio-main-scroll.viewport-y : main-scroll.viewport-y);
+    private property <length> ai-restore-y: max(ai-panel.y, search-strip.height) + (Theme.modern-style ? studio-main-scroll.viewport-y : main-scroll.viewport-y);
     changed ai-restore-reserve => { root.update-task-tabs-overflow(); }
     property <bool> ai-batch-restoring: root.ai-batch-searching && root.task-restoring && !root.ai-batch-blocked;
     property <bool> ai-sidebar-expanded: root.ai-visible && !root.ai-collapsed
@@ -4122,10 +4321,16 @@ export component AppWindow inherits Window {
         return true;
     }
     function switch-pass() {
+        root.close-pass-bank();
         root.who-action(10,0,0);
         root.who-simple = !root.who-simple;
         root.who-action(0,0,0);
         studio-rail.viewport-y = -root.studio-overflow;
+    }
+    function close-pass-bank() {
+        if !root.pass-bank { return; }
+        root.pass-bank = false;
+        root.who-action(38,0,0);
     }
     public function toggle-whoosh() {
         root.layer-open=false; root.who-visible = !root.who-visible;
@@ -4607,16 +4812,229 @@ export component AppWindow inherits Window {
             reject
         }
         capture-key-released(event) => { root.background-blocked ? accept : reject }
-    // The minimum window size stays 1080x700; when a large interface scale makes the
-    // layout's minimum larger than the window, the whole main view scrolls instead of
-    // being cut off. At 1.0 the viewport equals the window, so nothing changes.
 
-    // Add space below the existing workspace without resizing the list or waveform.
-    // Keep native list input out of the studio scroll view.
+    // Keep both search rows outside the vertical scroll ranges. Horizontal
+    // panning still follows the active workbench at large interface scales.
+    search-strip := Rectangle {
+        x: 0px; y: 0px; clip: true;
+        width: Theme.modern-style ? studio-main-scroll.visible-width : main-scroll.visible-width;
+        height: (Theme.modern-style ? 46px : root.short-layout ? 52px : 58px) * Theme.ui-scale;
+        TouchArea {
+            scroll-event(e) => {
+                if abs(e.delta-y) >= abs(e.delta-x) && root.scroll-page(e.delta-y) {return accept;}
+                return reject;
+            }
+        }
+        Rectangle {
+            visible: !Theme.modern-style;
+            x: main-scroll.viewport-x + 16px * Theme.ui-scale;
+            y: (root.short-layout ? 10px : 16px) * Theme.ui-scale;
+            width: max(0px, main-scroll.viewport-width - 32px * Theme.ui-scale);
+            height: 42px * Theme.ui-scale;
+            classic-search-row := HorizontalLayout { spacing: 10px * Theme.ui-scale;
+                SearchHistoryNavigation {
+                    y: (parent.height - self.height) / 2;
+                    chinese: root.chinese;
+                    can-back: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-back;
+                    can-forward: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
+                    navigate(direction) => { root.search-history-requested(direction); }
+                }
+                classic-search-group := Rectangle { width: root.search-group-width; background: Theme.classic-v2 ? Theme.trough : Theme.panel; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: search-input.has-focus || root.ai-visible ? 2px : 1px; border-color: search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
+                    HorizontalLayout { padding: 5px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
+                        classic-recent := Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                            label: root.chinese ? "历史 ▾" : "Recent";
+                            enabled: root.recent-allowed;
+                            clicked => {
+                                if root.recent-open {root.recent-open = false;} else {root.show-recent();}
+                            }
+                        }
+                        if !root.ai-visible: Rectangle {
+                            width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                            border-radius: 5px; background: desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
+                            Text { text: root.chinese ? "≈ 描述" : "≈ Smart"; color:Theme.on-accent; font-weight:600;
+                                font-size:Theme.font(12); horizontal-alignment:center; vertical-alignment:center; }
+                            desc-hit := TouchArea { enabled: !root.background-blocked; clicked => { root.toggle-description(); search-input.focus(); } }
+                        }
+                        search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
+                            input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
+                            placeholder-text: root.layer-lane ? (root.chinese ? "描述声音，回车生成分层" : "Describe a sound and press Enter") : root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和源文件 Metadata…" : "Search sounds, tags and source Metadata…");
+                            edited => { root.edit-search-entry(); } accepted => { root.submit-search-entry(); }
+                        }
+                        AiSearchAction {
+                            active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
+                            toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
+                            submitted => { root.submit-search-entry(); }
+                        }
+                    }
+                }
+                SimilarSoundsAction {
+                    y: (parent.height - self.height) / 2; chinese: root.chinese;
+                    enabled: !root.background-blocked;
+                    active: root.timbre-visible;
+                    clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
+                }
+                if !root.ai-visible && !root.timbre-visible: Action {
+                    text-module: 1; width: 100px * Theme.ui-scale; height: 28px * Theme.ui-scale;
+                    y: (parent.height - self.height) / 2; label: root.chinese ? "OKLayer 分层" : "OKLayer"; action-label: "OKLayer"; active: root.layer-open;
+                    enabled: !root.background-blocked;
+                    clicked => { root.toggle-layer(); }
+                }
+                if root.layer-lane: LayerSuggestions {
+                    rows: root.layer-rows; ready: root.layer-current; busy: root.layer-busy;
+                    empty: root.description-display(root.query) == ""; status: root.layer-status;
+                    enabled: !root.background-blocked; chinese: root.chinese;
+                    solo(i) => { root.layer-action(10,i); }
+                    edit => { studio-rail.viewport-y = -root.studio-overflow; }
+                    stop => { root.layer-action(5,0); }
+                }
+                if !root.layer-lane && root.ai-quick-rows.length > 0: FxKey {
+                    width: 54px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
+                    lit: root.ai-multi; caption: root.chinese ? (root.ai-multi ? "退出" : "多选") : (root.ai-multi ? "Exit" : "Multi");
+                    clicked=>{root.ai-action(27,0);}
+                }
+                if !root.layer-lane && root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
+                    width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
+                    lit: root.ai-pick-count > 0; caption: (root.chinese ? "搜索 " : "Find ") + root.ai-pick-count;
+                    clicked=>{if root.ai-pick-count>0 {root.ai-action(6,0);}}
+                }
+                if !root.layer-lane && root.ai-quick-rows.length > 0: AiQuickSearch {
+                    multi:root.ai-multi; picks:root.ai-picks;
+                    rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
+                    enabled: !root.background-blocked && !root.ai-busy && !root.task-restoring;
+                    search(index) => { root.ai-action(root.ai-multi ? 28 : 16,index); }
+                    new-task(index) => { root.ai-action(24,index); }
+                }
+                if !root.layer-lane && root.ai-quick-rows.length == 0: Rectangle {
+                        horizontal-stretch: 1; min-width: 0px; clip:true;
+                        if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
+                            x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
+                            spacing:4px * Theme.ui-scale;alignment:start;
+                            Text {text:(root.chinese ? "联想词  " : "Terms  ") + root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
+                            for word[i] in root.describe-words(root.query): Rectangle {
+                                width: min(115px * Theme.ui-scale, label.preferred-width + 14px * Theme.ui-scale);
+                                border-radius:5px;background:chip-hit.has-hover ? #465759 : #253936;
+                                label := Text {text:word + " ×";color:#a0dfd3;font-size:Theme.font(11);horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+                                chip-hit := TouchArea {clicked=>{root.remove-word(i);}}
+                            }
+                        }
+                    }
+                manage-library-action := Action { text-module: 1; width: (root.chinese ? 112px : 132px) * Theme.ui-scale; height: 32px * Theme.ui-scale; y: Theme.classic-v2 ? (parent.height - self.height) / 2 : 0px; enabled: root.menu-ready; action-label: root.chinese ? "管理音效库" : "Manage library"; clicked => { root.open-library(0); }
+                    HorizontalLayout { alignment: center; spacing: 6px * Theme.ui-scale;
+                        Image { width: 16px * Theme.ui-scale; height: self.width; y: (parent.height - self.height) / 2; source: @image-url("icons/collection.svg"); colorize: Theme.classic-v2 ? Theme.accent : Theme.dim; accessible-role: none; }
+                        Text { text: manage-library-action.action-label; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(12); vertical-alignment: center; }
+                    }
+                }
+                if Theme.classic-v2: Action { text-module: 1; width: 36px * Theme.ui-scale; height: 32px * Theme.ui-scale; y: (parent.height - self.height) / 2; enabled: root.menu-ready; icon: @image-url("icons/settings.svg"); action-label: root.chinese ? "全局设置" : "Global settings"; clicked => { root.open-global-settings(1); }
+                    Tooltip { text: @markdown("\{root.chinese ? "全局设置" : "Global settings"}"); }
+                }
+            }
+        }
+        Rectangle {
+            visible: Theme.modern-style;
+            x: studio-main-scroll.viewport-x + 4px * Theme.ui-scale; y: 0px;
+            width: max(0px, studio-main-scroll.viewport-width - 8px * Theme.ui-scale);
+            height: 46px * Theme.ui-scale; background: Theme.toolbar-surface;
+            Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: Theme.toolbar-backdrop; opacity: Theme.workbench-backdrop-opacity; image-fit: fill; accessible-role: none; }
+            studio-search-row := HorizontalLayout { padding-left: 8px * Theme.ui-scale; padding-right: 8px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                SearchHistoryNavigation {
+                    y: (parent.height - self.height) / 2;
+                    chinese: root.chinese;
+                    can-back: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-back;
+                    can-forward: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
+                    navigate(direction) => { root.search-history-requested(direction); }
+                }
+                studio-search-group := Rectangle { width: root.search-group-width; height: 34px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+                    background: Theme.panel; border-radius: 6px * Theme.ui-scale;
+                    border-width: studio-search-input.has-focus || root.ai-visible ? 2px : 1px;
+                    border-color: studio-search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
+                    HorizontalLayout { padding: 2px * Theme.ui-scale; padding-left: 10px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
+                        studio-recent := Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                        label: root.chinese ? "历史 ▾" : "Recent";
+                        enabled: root.recent-allowed;
+                        clicked => {
+                            if root.recent-open {root.recent-open = false;} else {root.show-recent();}
+                        }
+                    }
+                        if !root.ai-visible: Rectangle {
+                        width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+                        border-radius: 5px; background: studio-desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
+                        Text { text: root.chinese ? "≈ 描述" : "≈ Smart"; color:Theme.on-accent; font-weight:600;
+                            font-size:Theme.font(12); horizontal-alignment:center; vertical-alignment:center; }
+                        studio-desc-hit := TouchArea { enabled: !root.background-blocked; clicked => { root.toggle-description(); studio-search-input.focus(); } }
+                    }
+                    studio-search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
+                            input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
+                            placeholder-text: root.layer-lane ? (root.chinese ? "描述声音，回车生成分层" : "Describe a sound and press Enter") : root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和 Metadata…" : "Search sounds, tags and Metadata…");
+                            edited => { root.edit-search-entry(); }
+                            accepted => { root.submit-search-entry(); }
+                        }
+                        AiSearchAction {
+                            active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
+                            toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
+                            submitted => { root.submit-search-entry(); }
+                        }
+                    }
+                }
+                SimilarSoundsAction {
+                    y: (parent.height - self.height) / 2; chinese: root.chinese;
+                    enabled: !root.background-blocked;
+                    active: root.timbre-visible;
+                    clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
+                }
+                if !root.ai-visible && !root.timbre-visible: Action {
+                text-module: 1; width: 100px * Theme.ui-scale; height: 28px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2; label: root.chinese ? "OKLayer 分层" : "OKLayer"; action-label: "OKLayer"; active: root.layer-open;
+                enabled: !root.background-blocked;
+                clicked => { root.toggle-layer(); }
+            }
+            if root.layer-lane: LayerSuggestions {
+                rows: root.layer-rows; ready: root.layer-current; busy: root.layer-busy;
+                empty: root.description-display(root.query) == ""; status: root.layer-status;
+                enabled: !root.background-blocked; chinese: root.chinese;
+                solo(i) => { root.layer-action(10,i); }
+                edit => { studio-rail.viewport-y = -root.studio-overflow; }
+                stop => { root.layer-action(5,0); }
+            }
+            if !root.layer-lane && root.ai-quick-rows.length > 0: FxKey {
+                width: 54px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
+                lit: root.ai-multi; caption: root.chinese ? (root.ai-multi ? "退出" : "多选") : (root.ai-multi ? "Exit" : "Multi");
+                clicked=>{root.ai-action(27,0);}
+            }
+            if !root.layer-lane && root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
+                width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
+                lit: root.ai-pick-count > 0; caption: (root.chinese ? "搜索 " : "Find ") + root.ai-pick-count;
+                clicked=>{if root.ai-pick-count>0 {root.ai-action(6,0);}}
+            }
+            if !root.layer-lane && root.ai-quick-rows.length > 0: AiQuickSearch {
+                multi:root.ai-multi; picks:root.ai-picks;
+                    rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
+                    enabled: !root.background-blocked && !root.ai-busy && !root.task-restoring;
+                    search(index) => { root.ai-action(root.ai-multi ? 28 : 16,index); }
+                    new-task(index) => { root.ai-action(24,index); }
+                }
+                if !root.layer-lane && root.ai-quick-rows.length == 0: Rectangle {
+                    horizontal-stretch: 1; min-width: 0px; clip:true;
+                    if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
+                        x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
+                        spacing:4px * Theme.ui-scale;alignment:start;
+                        Text {text:(root.chinese ? "联想词  " : "Terms  ") + root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
+                        for word[i] in root.describe-words(root.query): Rectangle {
+                            width: min(115px * Theme.ui-scale, studio-chip-label.preferred-width + 14px * Theme.ui-scale);
+                            border-radius:5px;background:studio-chip-hit.has-hover ? #465759 : #253936;
+                            studio-chip-label := Text {text:word + " ×";color:#a0dfd3;font-size:Theme.font(11);horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+                            studio-chip-hit := TouchArea {clicked=>{root.remove-word(i);}}
+                        }
+                    }
+                }
+                StudioAction { text-module: 1; width: 100px * Theme.ui-scale; height: 32px * Theme.ui-scale; y: (parent.height - self.height) / 2; subtle: true; enabled: root.menu-ready; label: root.chinese ? "管理音效库" : "Manage library"; clicked => { root.open-library(0); } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+        }
+    }
     studio-rail := Rectangle {
         width: root.compact-studio || root.who-visible || root.layer-open ? 18px : 0px;
-        x: parent.width - self.width; y: 0px;
-        height: max(0px, parent.height - root.application-footer-height);
+        x: parent.width - self.width; y: search-strip.height;
+        height: max(0px, parent.height - root.application-footer-height - search-strip.height);
         property <length> viewport-height: max(self.height, root.workspace-span + ((root.who-visible || root.layer-open) ? root.who-height + root.who-pad : root.compact-studio && root.fx-visible ? root.studio-body : 0px));
         property <length> viewport-y: 0px;
         property <length> travel: max(1px, self.height - thumb.height);
@@ -4643,7 +5061,7 @@ export component AppWindow inherits Window {
         }
     }
     Rectangle {
-        clip: true; x: 0px; y: 0px;
+        clip: true; x: 0px; y: search-strip.height;
         width: parent.width - studio-rail.width; height: studio-rail.height;
     // Nested controls get first refusal, including the waveform and results.
     studio-page := TouchArea {
@@ -4657,114 +5075,16 @@ export component AppWindow inherits Window {
     visible: !Theme.modern-style;
     x: 0px; y: 0px;
     width: studio-page.width; height: max(0px, root.workspace-span - root.dock-reserve);
-    viewport-width: max(self.visible-width, main-layout.min-width);
+    viewport-width: max(self.visible-width, main-layout.min-width, classic-search-row.min-width + 32px * Theme.ui-scale);
     viewport-height: max(self.visible-height, main-layout.min-height);
     main-layout := VerticalLayout {
         width: main-scroll.viewport-width; height: main-scroll.viewport-height;
         padding: 16px * Theme.ui-scale;
         // The compact view reserves the original directory/details height even
         // after adding the document tab row, so extracted source fields stay visible.
-        padding-top: (root.short-layout ? 10px : 16px) * Theme.ui-scale;
+        padding-top: (root.short-layout ? 6px : 10px) * Theme.ui-scale;
         padding-bottom: (root.short-layout ? 10px : 16px) * Theme.ui-scale;
         spacing: (root.short-layout ? 6px : 10px) * Theme.ui-scale;
-        HorizontalLayout { height: 42px * Theme.ui-scale; spacing: 10px * Theme.ui-scale;
-            SearchHistoryNavigation {
-                y: (parent.height - self.height) / 2;
-                chinese: root.chinese;
-                can-back: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-back;
-                can-forward: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
-                navigate(direction) => { root.search-history-requested(direction); }
-            }
-            classic-search-group := Rectangle { width: root.search-group-width; background: Theme.classic-v2 ? Theme.trough : Theme.panel; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: search-input.has-focus || root.ai-visible ? 2px : 1px; border-color: search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
-                HorizontalLayout { padding: 5px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
-                    classic-recent := Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
-                        label: root.chinese ? "历史 ▾" : "Recent";
-                        enabled: root.recent-allowed;
-                        clicked => {
-                            if root.recent-open {root.recent-open = false;} else {root.show-recent();}
-                        }
-                    }
-                    if !root.ai-visible: Rectangle {
-                        width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
-                        border-radius: 5px; background: desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
-                        Text { text: root.chinese ? "≈ 描述" : "≈ Smart"; color:Theme.on-accent; font-weight:600;
-                            font-size:Theme.font(12); horizontal-alignment:center; vertical-alignment:center; }
-                        desc-hit := TouchArea { enabled: !root.background-blocked; clicked => { root.toggle-description(); search-input.focus(); } }
-                    }
-                    search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
-                        input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
-                        placeholder-text: root.layer-lane ? (root.chinese ? "描述声音，回车生成分层" : "Describe a sound and press Enter") : root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和源文件 Metadata…" : "Search sounds, tags and source Metadata…");
-                        edited => { root.edit-search-entry(); } accepted => { root.submit-search-entry(); }
-                    }
-                    AiSearchAction {
-                        active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
-                        toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
-                        submitted => { root.submit-search-entry(); }
-                    }
-                }
-            }
-            SimilarSoundsAction {
-                y: (parent.height - self.height) / 2; chinese: root.chinese;
-                enabled: !root.background-blocked;
-                active: root.timbre-visible;
-                clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
-            }
-            if !root.ai-visible && !root.timbre-visible: Action {
-                text-module: 1; width: 100px * Theme.ui-scale; height: 28px * Theme.ui-scale;
-                y: (parent.height - self.height) / 2; label: root.chinese ? "OKLayer 分层" : "OKLayer"; action-label: "OKLayer"; active: root.layer-open;
-                enabled: !root.background-blocked;
-                clicked => { root.toggle-layer(); }
-            }
-            if root.layer-lane: LayerSuggestions {
-                rows: root.layer-rows; ready: root.layer-current; busy: root.layer-busy;
-                empty: root.description-display(root.query) == ""; status: root.layer-status;
-                enabled: !root.background-blocked; chinese: root.chinese;
-                solo(i) => { root.layer-action(10,i); }
-                edit => { studio-rail.viewport-y = -root.studio-overflow; }
-                stop => { root.layer-action(5,0); }
-            }
-            if !root.layer-lane && root.ai-quick-rows.length > 0: FxKey {
-                width: 54px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
-                lit: root.ai-multi; caption: root.chinese ? (root.ai-multi ? "退出" : "多选") : (root.ai-multi ? "Exit" : "Multi");
-                clicked=>{root.ai-action(27,0);}
-            }
-            if !root.layer-lane && root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
-                width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
-                lit: root.ai-pick-count > 0; caption: (root.chinese ? "搜索 " : "Find ") + root.ai-pick-count;
-                clicked=>{if root.ai-pick-count>0 {root.ai-action(6,0);}}
-            }
-            if !root.layer-lane && root.ai-quick-rows.length > 0: AiQuickSearch {
-                multi:root.ai-multi; picks:root.ai-picks;
-                rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
-                enabled: !root.background-blocked && !root.ai-busy && !root.task-restoring;
-                search(index) => { root.ai-action(root.ai-multi ? 28 : 16,index); }
-                new-task(index) => { root.ai-action(24,index); }
-            }
-            if !root.layer-lane && root.ai-quick-rows.length == 0: Rectangle {
-                    horizontal-stretch: 1; min-width: 0px; clip:true;
-                    if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
-                        x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
-                        spacing:4px * Theme.ui-scale;alignment:start;
-                        Text {text:(root.chinese ? "联想词  " : "Terms  ") + root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
-                        for word[i] in root.describe-words(root.query): Rectangle {
-                            width: min(115px * Theme.ui-scale, label.preferred-width + 14px * Theme.ui-scale);
-                            border-radius:5px;background:chip-hit.has-hover ? #465759 : #253936;
-                            label := Text {text:word + " ×";color:#a0dfd3;font-size:Theme.font(11);horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
-                            chip-hit := TouchArea {clicked=>{root.remove-word(i);}}
-                        }
-                    }
-                }
-            manage-library-action := Action { text-module: 1; width: (root.chinese ? 112px : 132px) * Theme.ui-scale; height: 32px * Theme.ui-scale; y: Theme.classic-v2 ? (parent.height - self.height) / 2 : 0px; enabled: root.menu-ready; action-label: root.chinese ? "管理音效库" : "Manage library"; clicked => { root.open-library(0); }
-                HorizontalLayout { alignment: center; spacing: 6px * Theme.ui-scale;
-                    Image { width: 16px * Theme.ui-scale; height: self.width; y: (parent.height - self.height) / 2; source: @image-url("icons/collection.svg"); colorize: Theme.classic-v2 ? Theme.accent : Theme.dim; accessible-role: none; }
-                    Text { text: manage-library-action.action-label; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(12); vertical-alignment: center; }
-                }
-            }
-            if Theme.classic-v2: Action { text-module: 1; width: 36px * Theme.ui-scale; height: 32px * Theme.ui-scale; y: (parent.height - self.height) / 2; enabled: root.menu-ready; icon: @image-url("icons/settings.svg"); action-label: root.chinese ? "全局设置" : "Global settings"; clicked => { root.open-global-settings(1); }
-                Tooltip { text: @markdown("\{root.chinese ? "全局设置" : "Global settings"}"); }
-            }
-        }
-
         if root.remote-mode && root.ds-syncing: RemoteSyncBanner {
             available-width: main-scroll.visible-width - 32px * Theme.ui-scale; scroll-offset: -main-scroll.viewport-x;
             message: root.ds-sync-info; elapsed: root.ds-elapsed; fraction: root.ds-progress; motion: root.ds-motion;
@@ -5718,112 +6038,14 @@ export component AppWindow inherits Window {
     visible: Theme.modern-style;
     x: 0px; y: 0px;
     width: studio-page.width; height: max(0px, root.workspace-span - root.dock-reserve);
-    viewport-width: max(self.visible-width, studio-main-layout.min-width);
+    viewport-width: max(self.visible-width, studio-main-layout.min-width, studio-search-row.min-width + 8px * Theme.ui-scale);
     viewport-height: max(self.visible-height, studio-main-layout.min-height);
     studio-main-layout := VerticalLayout {
         width: studio-main-scroll.viewport-width; height: studio-main-scroll.viewport-height;
         padding: 4px * Theme.ui-scale;
-        padding-top: 0px;
+        padding-top: 3px * Theme.ui-scale;
         padding-bottom: 2px * Theme.ui-scale;
         spacing: 3px * Theme.ui-scale;
-        // Search and the current source have their own row below the menus.
-        Rectangle { height: 46px * Theme.ui-scale; background: Theme.toolbar-surface;
-            Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: Theme.toolbar-backdrop; opacity: Theme.workbench-backdrop-opacity; image-fit: fill; accessible-role: none; }
-            HorizontalLayout { padding-left: 8px * Theme.ui-scale; padding-right: 8px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
-                SearchHistoryNavigation {
-                    y: (parent.height - self.height) / 2;
-                    chinese: root.chinese;
-                    can-back: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-back;
-                    can-forward: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
-                    navigate(direction) => { root.search-history-requested(direction); }
-                }
-                studio-search-group := Rectangle { width: root.search-group-width; height: 34px * Theme.ui-scale; y: (parent.height - self.height) / 2;
-                    background: Theme.panel; border-radius: 6px * Theme.ui-scale;
-                    border-width: studio-search-input.has-focus || root.ai-visible ? 2px : 1px;
-                    border-color: studio-search-input.has-focus || root.ai-visible ? Theme.accent : Theme.accent.with-alpha(0.72);
-                    HorizontalLayout { padding: 2px * Theme.ui-scale; padding-left: 10px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
-                        studio-recent := Action { text-module: 1; width: 52px * Theme.ui-scale; height: 26px * Theme.ui-scale;
-                        label: root.chinese ? "历史 ▾" : "Recent";
-                        enabled: root.recent-allowed;
-                        clicked => {
-                            if root.recent-open {root.recent-open = false;} else {root.show-recent();}
-                        }
-                    }
-                        if !root.ai-visible: Rectangle {
-                        width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
-                        border-radius: 5px; background: studio-desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
-                        Text { text: root.chinese ? "≈ 描述" : "≈ Smart"; color:Theme.on-accent; font-weight:600;
-                            font-size:Theme.font(12); horizontal-alignment:center; vertical-alignment:center; }
-                        studio-desc-hit := TouchArea { enabled: !root.background-blocked; clicked => { root.toggle-description(); studio-search-input.focus(); } }
-                    }
-                    studio-search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
-                            input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
-                            placeholder-text: root.layer-lane ? (root.chinese ? "描述声音，回车生成分层" : "Describe a sound and press Enter") : root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : root.description-active(root.query) ? (root.chinese ? "描述声音，例如沉重的盔甲脚步，不要玻璃" : "Describe a sound, e.g. heavy armor without glass") : (root.chinese ? "搜索声音、标签和 Metadata…" : "Search sounds, tags and Metadata…");
-                            edited => { root.edit-search-entry(); }
-                            accepted => { root.submit-search-entry(); }
-                        }
-                        AiSearchAction {
-                            active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
-                            toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
-                            submitted => { root.submit-search-entry(); }
-                        }
-                    }
-                }
-                SimilarSoundsAction {
-                    y: (parent.height - self.height) / 2; chinese: root.chinese;
-                    enabled: !root.background-blocked;
-                    active: root.timbre-visible;
-                    clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
-                }
-                if !root.ai-visible && !root.timbre-visible: Action {
-                text-module: 1; width: 100px * Theme.ui-scale; height: 28px * Theme.ui-scale;
-                y: (parent.height - self.height) / 2; label: root.chinese ? "OKLayer 分层" : "OKLayer"; action-label: "OKLayer"; active: root.layer-open;
-                enabled: !root.background-blocked;
-                clicked => { root.toggle-layer(); }
-            }
-            if root.layer-lane: LayerSuggestions {
-                rows: root.layer-rows; ready: root.layer-current; busy: root.layer-busy;
-                empty: root.description-display(root.query) == ""; status: root.layer-status;
-                enabled: !root.background-blocked; chinese: root.chinese;
-                solo(i) => { root.layer-action(10,i); }
-                edit => { studio-rail.viewport-y = -root.studio-overflow; }
-                stop => { root.layer-action(5,0); }
-            }
-            if !root.layer-lane && root.ai-quick-rows.length > 0: FxKey {
-                width: 54px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
-                lit: root.ai-multi; caption: root.chinese ? (root.ai-multi ? "退出" : "多选") : (root.ai-multi ? "Exit" : "Multi");
-                clicked=>{root.ai-action(27,0);}
-            }
-            if !root.layer-lane && root.ai-multi && root.ai-quick-rows.length > 0: FxKey {
-                width: 74px * Theme.ui-scale; height: 28px * Theme.ui-scale; y:(parent.height - self.height)/2;
-                lit: root.ai-pick-count > 0; caption: (root.chinese ? "搜索 " : "Find ") + root.ai-pick-count;
-                clicked=>{if root.ai-pick-count>0 {root.ai-action(6,0);}}
-            }
-            if !root.layer-lane && root.ai-quick-rows.length > 0: AiQuickSearch {
-                multi:root.ai-multi; picks:root.ai-picks;
-                    rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
-                    enabled: !root.background-blocked && !root.ai-busy && !root.task-restoring;
-                    search(index) => { root.ai-action(root.ai-multi ? 28 : 16,index); }
-                    new-task(index) => { root.ai-action(24,index); }
-                }
-                if !root.layer-lane && root.ai-quick-rows.length == 0: Rectangle {
-                    horizontal-stretch: 1; min-width: 0px; clip:true;
-                    if !root.ai-visible && root.description-active(root.query): HorizontalLayout {
-                        x:0px; y:(parent.height - self.height)/2; height:25px * Theme.ui-scale;
-                        spacing:4px * Theme.ui-scale;alignment:start;
-                        Text {text:(root.chinese ? "联想词  " : "Terms  ") + root.english-terms(root.query);color:#ffe096;vertical-alignment:center;overflow:elide;width:min(300px,parent.width * 0.52);font-size:Theme.font(11);}
-                        for word[i] in root.describe-words(root.query): Rectangle {
-                            width: min(115px * Theme.ui-scale, studio-chip-label.preferred-width + 14px * Theme.ui-scale);
-                            border-radius:5px;background:studio-chip-hit.has-hover ? #465759 : #253936;
-                            studio-chip-label := Text {text:word + " ×";color:#a0dfd3;font-size:Theme.font(11);horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
-                            studio-chip-hit := TouchArea {clicked=>{root.remove-word(i);}}
-                        }
-                    }
-                }
-                StudioAction { text-module: 1; width: 100px * Theme.ui-scale; height: 32px * Theme.ui-scale; y: (parent.height - self.height) / 2; subtle: true; enabled: root.menu-ready; label: root.chinese ? "管理音效库" : "Manage library"; clicked => { root.open-library(0); } }
-            }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
-        }
         // A top lane keeps the floating AI restore control clear of Metadata tools.
         if root.ai-visible: Rectangle { height: 48px * Theme.ui-scale; }
 
@@ -6918,19 +7140,29 @@ export component AppWindow inherits Window {
         x: (root.width - self.width) / 2; y: root.workspace-span;
         width: parent.width - 24px; height: root.who-height;
         background: #191b1e; border-radius: 7px;
-        if root.who-simple: Rectangle {
+        if root.who-simple && !root.pass-bank: Rectangle {
             x:12px;width:parent.width - 24px;
             Text {x:0px;y:6px;height:32px;text:"OKWhoosh";font-size:19px;font-weight:700;color:#86d7cb;}
             HorizontalLayout {x:115px;y:7px;width:236px;height:30px;spacing:4px;
-                FxKey {caption:"Clean";lit:root.pass-impact==0;clicked=>{root.pass-motion=100;root.pass-impact=0;root.who-action(23,0,0);}}
-                FxKey {caption:"Impact";lit:root.pass-motion==0;clicked=>{root.pass-motion=0;root.pass-impact=50;root.who-action(23,0,0);}}
-                FxKey {caption:"Hybrid";lit:root.pass-motion>0 && root.pass-impact>0;clicked=>{root.pass-motion=100;root.pass-impact=50;root.who-action(23,0,0);}}
+                FxKey {caption:"Clean";lit:root.pass-impact==0;clicked=>{root.pass-motion=100;root.pass-impact=0;root.edit-pass();}}
+                FxKey {caption:"Impact";lit:root.pass-motion==0;clicked=>{root.pass-motion=0;root.pass-impact=50;root.edit-pass();}}
+                FxKey {caption:"Hybrid";lit:root.pass-motion>0 && root.pass-impact>0;clicked=>{root.pass-motion=100;root.pass-impact=50;root.edit-pass();}}
             }
-            Text {x:361px;y:6px;height:32px;width:max(0px,parent.width - 572px);
+            Text {x:361px;y:6px;height:32px;width:max(0px,parent.width - 654px);
                 color:#c6ced4;font-size:13px;overflow:elide;
                 text:root.pass-source!="" ? root.pass-source : root.selected-name!="" ? root.selected-name : "在声音列表中选择素材或筛选音效库";}
-            HorizontalLayout {x:parent.width - 205px;y:7px;width:205px;height:30px;spacing:6px;
-                FxKey {caption:"复位";clicked=>{root.pass-solo=0;root.pass-duck=4;root.pass-motion=100;root.pass-pitch=0;root.pass-pan=0;root.pass-speed=100;root.pass-impact=50;root.pass-size=55;root.pass-offset=45;root.who-action(23,0,0);}}
+            HorizontalLayout {x:parent.width - 287px;y:7px;width:287px;height:30px;spacing:6px;
+                FxKey {
+                    width: 76px; caption: "生成库";
+                    clicked => {
+                        root.pass-bank = true;
+                        studio-rail.viewport-y = -root.studio-overflow;
+                        root.who-action(33,0,0);
+                    }
+                }
+                FxKey {caption:"复位";clicked=>{root.pass-solo=0;root.pass-duck=4;root.pass-motion=100;root.pass-pitch=0;root.pass-pan=0;root.pass-speed=100;root.pass-impact=50;root.pass-size=55;root.pass-offset=45;
+                    root.pass-direction=0;root.pass-distance=165;root.pass-doppler=100;
+                    root.pass-curve=0;root.pass-duration=0;root.pass-fps=0;root.edit-pass();}}
                 FxKey {caption:"高级";clicked=>{root.switch-pass();}}
                 FxKey {caption:"收起";clicked=>{root.who-visible=false;}}
             }
@@ -6941,8 +7173,8 @@ export component AppWindow inherits Window {
                     x:8px;width:parent.width - 16px;
                     Image {y:3px;width:parent.width;height:64px;source:root.pass-wave;image-fit:fill;}
                     if root.pass-impact>0: Rectangle {
-                        x:parent.width * (root.pass-anchor + root.pass-min-offset / max(1,root.pass-ms));
-                        width:parent.width * (150 - root.pass-min-offset) / max(1,root.pass-ms);
+                        x:parent.width * (root.pass-anchor + root.pass-min-offset / root.pass-timeline-ms);
+                        width:parent.width * (root.pass-max-offset - root.pass-min-offset) / root.pass-timeline-ms;
                         y:3px;height:3px;background:#846941;
                     }
                     Rectangle {
@@ -6956,7 +7188,7 @@ export component AppWindow inherits Window {
                         private property <int> original;
                         private property <length> grab-offset;
                         function adjust() {
-                            root.pass-offset = clamp(round(((self.mouse-x - self.grab-offset) / max(1px,self.width) - root.pass-anchor) * root.pass-ms),root.pass-min-offset,150);
+                            root.pass-offset = clamp(round(((self.mouse-x - self.grab-offset) / max(1px,self.width) - root.pass-anchor) * root.pass-timeline-ms),root.pass-min-offset,root.pass-max-offset);
                         }
                         pointer-event(e)=>{
                             if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
@@ -6969,30 +7201,80 @@ export component AppWindow inherits Window {
                                 root.pass-offset=self.original;
                             } else if self.dragging && e.kind==PointerEventKind.up && e.button==PointerEventButton.left {
                                 self.dragging=false;
-                                if root.pass-offset!=self.original { root.who-action(23,0,0); }
+                                if root.pass-offset!=self.original { root.edit-pass(); }
                             }
                         }
                         moved=>{if self.dragging {self.adjust();}}
                     }
-                    Text {y:67px;height:19px;font-size:11px;color:#9bb2b9;text:"0 ms";}
-                    Text {y:67px;height:19px;width:parent.width;horizontal-alignment:center;font-size:11px;color:#ffce78;text:(root.pass-impact==0 ? "掠过点 " : "撞击点 ")+round(root.pass-marker*root.pass-ms)+" ms";}
-                    Text {y:67px;height:19px;width:parent.width;horizontal-alignment:right;font-size:11px;color:#9bb2b9;text:root.pass-ms+" ms";}
+                    Text {x:0px;y:67px;height:19px;width:parent.width;horizontal-alignment:left;font-size:11px;color:#9bb2b9;text:"0 ms";}
+                    Text {x:0px;y:67px;height:19px;width:parent.width;horizontal-alignment:center;font-size:11px;color:#ffce78;text:(root.pass-impact==0 ? "掠过点 " : "撞击点 ")+round(root.pass-marker*root.pass-timeline-ms)+" ms";}
+                    Text {x:0px;y:67px;height:19px;width:parent.width;horizontal-alignment:right;font-size:11px;color:#9bb2b9;text:round(root.pass-timeline-ms)+" ms";}
                 }
             }
             HorizontalLayout {x:0px;y:143px;width:parent.width;height:64px;spacing:9px;
-                PassControl {title:"Pitch";unit:" st";lo:-12;hi:12;val<=>root.pass-pitch;edited=>{root.who-action(23,0,0);}}
-                PassControl {title:"Pan";unit:root.pass-pan==0 ? " C" : root.pass-pan<0 ? " L" : " R";lo:-100;hi:100;val<=>root.pass-pan;edited=>{root.who-action(23,0,0);}}
-                PassControl {title:"Speed";unit:"%";lo:50;hi:200;val<=>root.pass-speed;edited=>{root.who-action(23,0,0);}}
-                PassControl {title:"Size";unit:"%";lo:0;hi:100;val<=>root.pass-size;edited=>{root.who-action(23,0,0);}}
+                PassControl {title:"Pitch";unit:" st";lo:-12;hi:12;val<=>root.pass-pitch;edited=>{root.edit-pass();}}
+                PassControl {title:"Pan";unit:root.pass-pan==0 ? " C" : root.pass-pan<0 ? " L" : " R";lo:-100;hi:100;val<=>root.pass-pan;edited=>{root.edit-pass();}}
+                PassControl {title:root.pass-duration>0 ? "飞行速度" : "Speed";unit:"%";lo:50;hi:200;val<=>root.pass-speed;edited=>{root.edit-pass();}}
+                PassControl {title:"Size";unit:"%";lo:0;hi:100;val<=>root.pass-size;edited=>{root.edit-pass();}}
                 if root.pass-impact==0: Rectangle {
                     horizontal-stretch:1;background:#24292f;border-radius:6px;
                     Text {text:"无撞击层";horizontal-alignment:center;vertical-alignment:center;color:#91a1ad;font-size:12px;}
                 }
-                if root.pass-impact>0: PassControl {title:"落点";unit:" ms";lo:root.pass-min-offset;hi:150;val<=>root.pass-offset;edited=>{root.who-action(23,0,0);}}
-                PassControl {title:"Motion";unit:"%";lo:0;hi:100;val<=>root.pass-motion;edited=>{if root.pass-motion==0 && root.pass-impact==0 {root.pass-motion=1;}root.who-action(23,0,0);}}
-                PassControl {title:"Impact";unit:"%";lo:0;hi:100;val<=>root.pass-impact;edited=>{if root.pass-impact==0 && root.pass-motion==0 {root.pass-impact=1;}root.who-action(23,0,0);}}
+                if root.pass-impact>0: PassControl {title:"落点";unit:" ms";lo:root.pass-min-offset;hi:root.pass-max-offset;val<=>root.pass-offset;edited=>{root.edit-pass();}}
+                PassControl {title:"Motion";unit:"%";lo:0;hi:100;val<=>root.pass-motion;edited=>{if root.pass-motion==0 && root.pass-impact==0 {root.pass-motion=1;}root.edit-pass();}}
+                PassControl {title:"Impact";unit:"%";lo:0;hi:100;val<=>root.pass-impact;edited=>{if root.pass-impact==0 && root.pass-motion==0 {root.pass-impact=1;}root.edit-pass();}}
             }
-            HorizontalLayout {x:0px;y:218px;width:parent.width;height:37px;spacing:7px;
+            HorizontalLayout { x: 0px; y: 215px; width: parent.width; height: 60px; spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1; min-width: 218px; background: #24292f; border-radius: 6px;
+                    Text { x: 8px; y: 3px; height: 21px; text: "方向"; font-size: 13px; color: #d5dfdf; vertical-alignment: center; }
+                    HorizontalLayout { x: 6px; y: 27px; width: parent.width - 12px; height: 26px; spacing: 3px;
+                        for name[i] in ["左→右", "右→左", "迎面", "远离"]: FxKey {
+                            caption: name; lit: root.pass-direction == i;
+                            clicked => { if !self.lit { root.pass-direction = i; root.edit-pass(); } }
+                        }
+                    }
+                }
+                PassParameter {
+                    label: "距离"; unit: "m"; meters: true; low: 25; high: 1200; value: root.pass-distance;
+                    submit(n) => { root.pass-distance = n; root.edit-pass(); }
+                }
+                PassParameter {
+                    label: "多普勒"; unit: "%"; low: 0; high: 150; value: root.pass-doppler;
+                    submit(n) => { root.pass-doppler = n; root.edit-pass(); }
+                }
+                PassParameter {
+                    label: "速度曲线"; hint: root.pass-curve < 0 ? "快入慢出" : root.pass-curve > 0 ? "慢入快出" : "匀速";
+                    unit: "%"; low: -100; high: 100; value: root.pass-curve;
+                    submit(n) => { root.pass-curve = n; root.edit-pass(); }
+                    Tooltip { text: @markdown("负值快入慢出，正值慢入快出。"); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1; min-width: 336px; background: #24292f; border-radius: 6px;
+                    Text { x: 8px; y: 4px; height: 23px; text: "时长"; font-size: 13px; color: #d5dfdf; vertical-alignment: center; }
+                    Text { x: 45px; y: 4px; height: 23px; font-size: 12px; color: #a7b4bf; vertical-alignment: center;
+                        text: root.pass-duration == 0 ? "跟随 Speed" : root.pass-fps == 0 ? "固定时长" : round(root.pass-timeline-ms * 100) / 100 + " ms"; }
+                    PassStepper {
+                        x: parent.width - self.width - 6px; y: 4px; width: 143px; height: 23px;
+                        label: "时长"; unit: root.pass-fps == 0 ? "ms" : "帧"; automatic: root.pass-duration == 0;
+                        low: ceil(240 * root.pass-rate / 1000); high: 4 * root.pass-rate;
+                        value: root.pass-duration > 0 ? root.pass-duration : round(120000 / root.pass-speed);
+                        submit(n) => { root.pass-duration = n; root.edit-pass(); }
+                    }
+                    HorizontalLayout { x: 6px; y: 31px; width: parent.width - 12px; height: 23px; spacing: 3px;
+                        FxKey { width: 48px; caption: "自动"; lit: root.pass-duration == 0;
+                            clicked => { if !self.lit { root.pass-duration = 0; root.pass-fps = 0; root.edit-pass(); } } }
+                        FxKey { width: 41px; caption: "ms"; lit: root.pass-duration > 0 && root.pass-fps == 0;
+                            clicked => { root.set-pass-rate(0); } }
+                        Text { width: 27px; text: "fps"; font-size: 12px; color: #a7b4bf; horizontal-alignment: center; vertical-alignment: center; }
+                        for fps in [24,25,30,50,60]: FxKey {
+                            caption: "\{fps}"; lit: root.pass-duration > 0 && root.pass-fps == fps;
+                            clicked => { root.set-pass-rate(fps); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {x:0px;y:286px;width:parent.width;height:37px;spacing:7px;
                 FxKey {caption:"选中生成";lit:true;clicked=>{root.who-action(20,0,0);}}
                 FxKey {caption:"筛选随机";lit:true;clicked=>{root.who-action(21,0,0);}}
                 FxKey {caption:root.pass-lock-wind && root.pass-lock-hit ? "已锁定" : root.pass-lock-wind ? "换撞击" : root.pass-lock-hit ? "换掠过" : "再生成";clicked=>{root.who-action(22,0,0);}}
@@ -7001,13 +7283,13 @@ export component AppWindow inherits Window {
                 FxKey {caption:"打开目录";clicked=>{root.who-action(15,0,0);}}
                 FxKey {caption:"送至 REAPER";clicked=>{root.who-action(9,0,0);}}
             }
-            HorizontalLayout {x:0px;y:264px;width:parent.width;height:31px;spacing:7px;
+            HorizontalLayout {x:0px;y:332px;width:parent.width;height:31px;spacing:7px;
                 if root.pass-motion>0 && root.pass-impact>0: FxKey {width:126px;caption:root.impact-folder=="" ? "指定 Impact 库" : "更换 Impact 库";lit:root.impact-folder!="";clicked=>{root.who-action(24,0,0);}}
                 if root.pass-motion>0 && root.pass-impact>0 && root.impact-folder!="": FxKey {width:84px;caption:"停用";clicked=>{root.who-action(25,0,0);}}
                 Text {horizontal-stretch:1;vertical-alignment:center;overflow:elide;color:#a7b4bf;font-size:12px;text:root.pass-motion==0 ? "由运动素材生成独立撞击" : root.pass-impact==0 ? "纯掠过 · 无撞击层" : root.impact-folder=="" ? "取材范围  ·  当前筛选 / 多选" : "Impact  ·  "+root.impact-folder;}
                 Text {vertical-alignment:center;horizontal-alignment:right;color:#86d7cb;font-size:13px;text:root.pass-layers;}
             }
-            HorizontalLayout {x:0px;y:303px;width:parent.width;height:31px;spacing:6px;
+            HorizontalLayout {x:0px;y:371px;width:parent.width;height:31px;spacing:6px;
                 if root.pass-motion>0 && root.pass-impact>0: FxKey {caption:"Mix";lit:root.pass-solo==0;clicked=>{root.who-action(26,0,0);}}
                 if root.pass-motion>0 && root.pass-impact>0: FxKey {caption:"Solo Whoosh";lit:root.pass-solo==1;clicked=>{root.who-action(26,1,0);}}
                 if root.pass-motion>0 && root.pass-impact>0: FxKey {caption:"Solo Impact";lit:root.pass-solo==2;clicked=>{root.who-action(26,2,0);}}
@@ -7030,7 +7312,7 @@ export component AppWindow inherits Window {
                 FxKey {caption:root.pass-lock-wind ? "已锁 Whoosh" : "锁定 Whoosh";lit:root.pass-lock-wind;clicked=>{root.who-action(27,0,0);}}
                 FxKey {caption:root.pass-lock-hit ? "已锁 Impact" : "锁定 Impact";lit:root.pass-lock-hit;clicked=>{root.who-action(28,0,0);}}
             }
-            HorizontalLayout {x:0px;y:342px;width:parent.width;height:31px;spacing:6px;
+            HorizontalLayout {x:0px;y:410px;width:parent.width;height:31px;spacing:6px;
                 FxKey {width:134px;caption:"选中 + 筛选配层";clicked=>{root.who-action(31,0,0);}}
                 Text {width:74px;text:"同源变体";color:#b4c2c8;font-size:13px;vertical-alignment:center;horizontal-alignment:center;}
                 FxKey {caption:"A";lit:root.pass-take==0;clicked=>{root.who-action(30,0,0);}}
@@ -7039,8 +7321,8 @@ export component AppWindow inherits Window {
                 FxKey {caption:"D";lit:root.pass-take==3;clicked=>{root.who-action(30,3,0);}}
                 Text {width:176px;text:"避让仅应用于 REAPER";color:#a7b4bf;font-size:12px;vertical-alignment:center;horizontal-alignment:right;}
             }
-            Text {x:0px;y:380px;width:parent.width;height:32px;text:root.who-status;overflow:elide;color:#b4c2c8;font-size:13px;}
         }
+        if root.who-simple: Text {x:12px;y:448px;width:parent.width - 24px;height:32px;text:root.who-status;overflow:elide;color:#b4c2c8;font-size:13px;}
         if !root.who-simple: Rectangle {
         HorizontalLayout {
             x: 0px; y: 6px; width: parent.width; height: 28px; spacing: 4px;
@@ -7085,6 +7367,21 @@ export component AppWindow inherits Window {
         }
         }
         Timer {interval: 88ms; running: root.who-running;triggered=>{root.who-action(11,0,0);} }
+    }
+    // Keep the scrollable library beside the conditional editor. Its ListView
+    // can still measure its viewport while Whoosh is being collapsed.
+    if root.who-visible && root.who-simple && root.pass-bank: PassLibrary {
+        x: (root.width - self.width) / 2; y: root.workspace-span;
+        width: parent.width - 48px; height: root.who-height - 48px;
+        saved: root.pass-saved; playing: root.pass-playing; progress: root.pass-progress;
+        wave-ink: root.preview-ink(false, false); active-ink: root.preview-ink(false, true);
+        seek(index, fraction) => { if root.pass-bank { root.who-action(39, index, round(fraction * 10000)); } }
+        window-changed(first, count) => { if root.pass-bank { root.who-action(40, first, count); } }
+        query <=> root.pass-query; kind <=> root.pass-kind;
+        action(op, index) => { if root.pass-bank { root.who-action(op, index, 0); } }
+        back => { root.close-pass-bank(); }
+        advanced => { root.switch-pass(); }
+        collapse => { root.who-visible = false; }
     }
     if root.fx-visible: Rectangle {
         z: 0; x: (parent.width - self.width) / 2; y: root.compact-studio ? root.workspace-span : max(0px,(parent.height - self.height)/2);
@@ -10441,7 +10738,7 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
         collapse => { root.ai-action(23,1); }
     }
     ai-summary := Rectangle {
-        visible: root.ai-visible && root.ai-collapsed && (!root.background-blocked || root.ai-batch-restoring) && root.ai-restore-y >= 0px;
+        visible: root.ai-visible && root.ai-collapsed && (!root.background-blocked || root.ai-batch-restoring) && root.ai-restore-y >= search-strip.height;
         width: model-hint.width + 104px * Theme.ui-scale;
         height: 30px * Theme.ui-scale;
         x: ai-panel.x + ai-panel.width - self.width;
@@ -10568,13 +10865,17 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
     in property <[WhoItem]> who-items;
     in-out property <bool> who-follow:true;
     private property <string> who-key: root.selected-id + "/" + (root.wave-selection-active ? "yes" : "no") + "/" + root.wave-selection-start + "/" + root.wave-selection-end;
-    changed who-key => { if root.who-visible && !root.who-simple && root.who-follow { root.who-action(17,0,0); } }
+    private property <string> who-source-key: root.who-key + "/" + root.selected-path + "/" + root.wave-selection-identity;
+    changed who-source-key => {
+        if root.who-visible && root.who-simple { root.who-action(32,0,0); }
+        else if root.who-visible && root.who-follow { root.who-action(17,0,0); }
+    }
     in property <string> who-status: "选中 WAV 或框选波形，自动生成并试听。";
     in property <bool> who-running;
     callback who-action(int,int,int);
     changed who-visible => {
         if self.who-visible { root.fx-visible = false; root.who-action(0,0,0); }
-        else { root.who-action(10,0,0); studio-rail.viewport-y=0px; }
+        else { root.close-pass-bank(); root.who-action(10,0,0); studio-rail.viewport-y=0px; }
     }
     in-out property <int> loud-ticket: 0;
     in-out property <string> loud-message;
@@ -10615,6 +10916,13 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
     private property <length> studio-growth: 0px;
     private property <length> workspace-span: max(0px, studio-rail.height - root.studio-growth);
     in-out property <bool> who-simple: true;
+    changed who-simple => { if !self.who-simple { root.close-pass-bank(); } }
+    in property <[WhoSaved]> pass-saved;
+    in-out property <bool> pass-bank: false;
+    in-out property <string> pass-query;
+    in-out property <int> pass-kind: 0;
+    in property <int> pass-playing: -1;
+    in property <float> pass-progress: -1;
     in-out property <int> pass-pitch: 0;
     in-out property <int> pass-pan: 0;
     in-out property <int> pass-speed: 100;
@@ -10627,11 +10935,38 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
     in-out property <int> pass-impact: 50;
     in property <image> pass-wave;
     in property <float> pass-contact;
-    // 1200 ms at 100% speed, with the pass at 18–48% of duration.
-    out property <int> pass-min-offset: max(-150,2 - floor((21600 + 360 * root.pass-motion) / root.pass-speed));
+    in-out property <int> pass-direction: 0;
+    in-out property <int> pass-distance: 165;
+    in-out property <int> pass-doppler: 100;
+    in-out property <int> pass-curve: 0;
+    in-out property <int> pass-duration: 0;
+    in-out property <int> pass-fps: 0;
+    private property <int> pass-rate: root.pass-fps > 0 ? root.pass-fps : 1000;
+    private property <float> pass-timeline-ms: root.pass-duration > 0
+        ? root.pass-duration * 1000 / root.pass-rate : max(1, root.pass-ms);
+    // Keep the anchor in thousandths until the final division. Frames use
+    // their exact rate even if the rendered waveform length rounds to 1 ms.
+    private property <int> pass-anchor-ticks: 180 + 3 * root.pass-motion;
+    out property <int> pass-min-offset: max(-150, 2 - floor(root.pass-duration > 0
+        ? root.pass-duration * root.pass-anchor-ticks / root.pass-rate
+        : (21600 + 360 * root.pass-motion) / root.pass-speed));
+    out property <int> pass-max-offset: root.pass-duration > 0
+        ? min(150, floor(root.pass-duration * (1000 - root.pass-anchor-ticks) / root.pass-rate) - 2) : 150;
     private property <float> pass-anchor: 0.18 + 0.003 * root.pass-motion;
     private property <float> pass-marker: root.pass-impact==0 ? root.pass-contact :
-        root.pass-anchor + max(root.pass-min-offset,root.pass-offset) / max(1,root.pass-ms);
+        root.pass-anchor + clamp(root.pass-offset,root.pass-min-offset,root.pass-max-offset) / root.pass-timeline-ms;
+    function edit-pass() {
+        root.pass-offset = clamp(root.pass-offset, root.pass-min-offset, root.pass-max-offset);
+        root.who-action(23,0,0);
+    }
+    function set-pass-rate(fps: int) {
+        if root.pass-duration > 0 && root.pass-fps == fps { return; }
+        let rate = fps > 0 ? fps : 1000;
+        let duration = root.pass-duration > 0 ? root.pass-duration * rate / root.pass-rate : 120 * rate / root.pass-speed;
+        root.pass-duration = clamp(round(duration), ceil(240 * rate / 1000), 4 * rate);
+        root.pass-fps = fps;
+        root.edit-pass();
+    }
     in property <float> pass-cursor: -1;
     in property <int> pass-ms;
     in property <string> pass-source;
@@ -10639,7 +10974,7 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
     in-out property <int> pass-size: 55;
     in property <string> impact-folder;
     in property <string> pass-layers;
-    private property <length> who-height: root.layer-open || !root.who-simple ? 680px : 421px;
+    private property <length> who-height: root.layer-open || !root.who-simple ? 680px : 489px;
     private property <length> who-pad: root.who-visible && root.who-simple ? 0px : max(0px,(studio-rail.height - root.who-height) / 2);
     private property <length> studio-overflow: max(0px,((root.who-visible || root.layer-open) ? root.who-height + root.who-pad : root.studio-body) - root.studio-growth);
     private property <length> studio-body: 473px;

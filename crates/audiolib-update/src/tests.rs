@@ -1171,11 +1171,15 @@ fn oksoundvault_release_manifest() {
     let Some(path)=std::env::var_os("OKSOUNDVAULT_MANIFEST") else{return};
     let data=std::fs::read(path).unwrap();
     let old=UpdateClient::new(Product::Desktop,Channel::Stable,"1.0.0").unwrap();
-    let current=UpdateClient::new(Product::Desktop,Channel::Stable,"1.0.15").unwrap();
+    let archive = std::path::PathBuf::from(std::env::var_os("OKSOUNDVAULT_TEST_ZIP").unwrap());
+    let filename = archive.file_name().unwrap().to_str().unwrap();
+    let version = filename.strip_prefix("OKSoundVault-v").unwrap()
+        .strip_suffix("-win-x64-portable.zip").unwrap();
+    let current = UpdateClient::new(Product::Desktop, Channel::Stable, version).unwrap();
     let release=old.select(serde_json::from_slice(&data).unwrap()).unwrap().unwrap();
-    assert_eq!(release.tag,"v1.0.15");
+    assert_eq!(release.tag, format!("v{version}"));
+    assert_eq!(release.asset.name, filename);
     assert!(current.select(serde_json::from_slice(&data).unwrap()).unwrap().is_none());
-    let archive=std::env::var_os("OKSOUNDVAULT_TEST_ZIP").unwrap();
     use sha2::{Digest,Sha256};
     let buf=std::fs::read(archive).unwrap();
     assert_eq!(release.asset.size,buf.len() as u64);
@@ -1187,8 +1191,9 @@ fn oksoundvault_release_manifest() {
 #[ignore = "live GitHub check"]
 fn oksoundvault_live_check() {
     let old=UpdateClient::new(Product::Desktop,Channel::Stable,"1.0.14").unwrap();
-    assert_eq!(old.check().unwrap().unwrap().tag,"v1.0.15");
+    let available = old.check().unwrap().unwrap();
     let update=old.public_latest().unwrap().unwrap();
+    assert_eq!(available.tag, update.tag);
     println!("Public release {}: {} bytes",update.tag,update.asset.size);
     let current=UpdateClient::new(Product::Desktop,Channel::Stable,&update.version).unwrap();
     assert!(current.public_latest().unwrap().is_none());
@@ -1197,7 +1202,9 @@ fn oksoundvault_live_check() {
         assert_eq!(via_manifest.asset.digest,update.asset.digest);
         assert_eq!(via_manifest.tag,update.tag);
         assert_eq!(via_manifest.asset.size,update.asset.size);
-        assert_eq!(current.previous_desktop().unwrap().unwrap().tag,"v1.0.14");
+        let previous = current.previous_desktop().unwrap().unwrap();
+        assert!(semver::Version::parse(&previous.version).unwrap()
+            < semver::Version::parse(&update.version).unwrap());
         assert!(current.check().unwrap().is_none());
     }
 }

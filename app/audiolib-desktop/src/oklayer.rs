@@ -215,6 +215,7 @@ fn render(input:Vec<(Layer,u32,String)>,volume:Option<f32>)->Result<(PathBuf,Opt
  let mix=audiolib_audio::layers::render_design(input,&dir,volume)?;
  Ok((mix,temp))
 }
+#[path="reaper_project.rs"] mod reaper_project;
 fn send(dir:&Path)->Result<(),String>{
  open_reaper(&dir.join("Layers.rpp"))
 }
@@ -226,7 +227,8 @@ pub(super) fn open_reaper(file:&Path)->Result<(),String>{
  if let Some(base)=std::env::var_os("LOCALAPPDATA"){
  if let Ok(p)=std::fs::read_to_string(PathBuf::from(base).join("AudioLibEdits/REAPER-Dock.txt")){candidates.insert(0,PathBuf::from(p.trim()).join("reaper.exe"))}}
  let exe=candidates.into_iter().find(|p|p.is_file()).ok_or("未定位 REAPER，请从导出目录打开 RPP 工程")?;
- std::process::Command::new(exe).arg("-newtab").arg(file).spawn().map(|_|()).map_err(|e|e.to_string())
+ let request=std::env::temp_dir().join(format!("OKSoundVault-{}.lua",uuid::Uuid::new_v4()));
+ reaper_project::launch(&exe,file,&request)
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
  let state=Arc::new(Mutex::new(State{bank:initial(),n:0,dir:None,temp:None,generation:c.library_generation.load(Ordering::Acquire)}));

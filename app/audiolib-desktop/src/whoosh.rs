@@ -1,15 +1,23 @@
 use super::*;
 #[path="whoosh_takes.rs"] mod takes;
 use takes::Settings as PassSettings;
+#[path="whoosh_source.rs"] mod selection;
+use selection::{Change,View};
+#[path="whoosh_bank.rs"] mod bank;
+#[path="whoosh_browser.rs"] mod browser;
 type Preview = (Arc<tempfile::TempDir>,f32);
 
 fn settings(ui:&AppWindow)->PassSettings {
  PassSettings{pitch:ui.get_pass_pitch(),pan:ui.get_pass_pan(),speed:ui.get_pass_speed(),
-  size:ui.get_pass_size(),motion:ui.get_pass_motion(),impact:ui.get_pass_impact(),offset:ui.get_pass_offset()}
+  size:ui.get_pass_size(),motion:ui.get_pass_motion(),impact:ui.get_pass_impact(),offset:ui.get_pass_offset(),
+  direction:ui.get_pass_direction(),distance:ui.get_pass_distance(),doppler:ui.get_pass_doppler(),
+  curve:ui.get_pass_curve(),duration:ui.get_pass_duration(),fps:ui.get_pass_fps()}
 }
 fn apply_take(ui:&AppWindow,t:PassSettings){
  ui.set_pass_pitch(t.pitch);ui.set_pass_pan(t.pan);ui.set_pass_speed(t.speed);
  ui.set_pass_size(t.size);ui.set_pass_motion(t.motion);ui.set_pass_impact(t.impact);
+ ui.set_pass_direction(t.direction);ui.set_pass_distance(t.distance);ui.set_pass_doppler(t.doppler);
+ ui.set_pass_curve(t.curve);ui.set_pass_fps(t.fps);ui.set_pass_duration(t.duration);
  ui.set_pass_offset(t.offset);
  if t.motion==0||t.impact==0{ui.set_pass_solo(0);}
 }
@@ -24,7 +32,8 @@ use std::{path::{PathBuf,Path},os::windows::ffi::OsStrExt,sync::mpsc::{self,Rece
 #[repr(C)]
 struct Item {x:f32,y:f32,w:f32,h:f32,color:u32,style:i32,align:i32,text:[u16;160]}
 unsafe extern "C"{
- fn okw_quick(s:usize,preview:i32,pitch:i32,pan:i32,speed:i32,impact:i32,size:i32,offset:i32,mask:u32,motion:i32,duck:i32)->usize;
+ fn okw_quick(s:usize,preview:i32,pitch:i32,pan:i32,speed:i32,impact:i32,size:i32,offset:i32,mask:u32,
+  motion:i32,duck:i32,direction:i32,distance:i32,doppler:i32,curve:i32,duration:i32,fps:i32)->usize;
  fn okw_strike_source(s:usize,j:i32,a:usize);
  fn okw_take_layers(s:usize)->bool;
  fn okw_lane_path(s:usize,j:i32,path:*mut u16);
@@ -68,8 +77,10 @@ enum Done{
 }
 type CancelLayers=Arc<std::sync::atomic::AtomicBool>;
 struct Session{
+ bank:browser::Browser,origins:[Option<PathBuf>;2],
  takes:[PassSettings;4], previews:[Option<Preview>;4],active:usize,
  stems:Option<Preview>,hit_id:i64,
+ quick_view:Option<View>,from_pool:bool,
  quick_mask:u32,impact_dir:Option<PathBuf>,
  matching:Option<CancelLayers>,
  s:usize,discard:bool,pending:Option<Receiver<Result<Done,String>>>,cache:Option<Arc<tempfile::TempDir>>,playing:Option<(Instant,f32,f32,u64)>,
@@ -80,19 +91,71 @@ fn base()->Result<PathBuf,String>{
  let b=std::env::var_os("LOCALAPPDATA").ok_or("缺少本地目录")?;
  Ok(PathBuf::from(b).join("AudioLibEdits").join("Whoosh"))
 }
+// Only accept a range belonging to the same published file as the current row.
+// Selection admission uses the same lock order as publish_wave_source.
+fn current_view(c:&Controller,ui:&AppWindow)->Option<View>{
+ let latest=c.latest_selection.try_lock().ok()?;
+ let library=c.library_generation.load(Ordering::Acquire);
+ let provider=c.source_generation.load(Ordering::Acquire);
+ let row=c.selected.lock().unwrap().as_ref().map(|f|(f.id,PathBuf::from(&f.file_path)));
+ let row=row.filter(|(id,_)|!latest.as_ref().is_some_and(|job|job.id!=*id));
+ let mut view=View{library,provider,row,clip:None};
+ if let Some((id,path))=&view.row{
+  let state=c.slice.lock().unwrap();
+  if let Some(s)=state.source.as_ref()
+   && !s.remote && ui.get_waveform_ready() && !s.file.missing
+   && s.file.id==*id && path==Path::new(&s.file.file_path)
+   && s.library_generation==library && s.source_generation==provider
+   && ui.get_wave_selection_identity().as_str()==s.request_key()
+  {
+   let (a,b)=match &state.selection{
+    Some(k) if k.source.request_key()==s.request_key()=>(k.range.start_seconds(),k.range.end_seconds()),
+    Some(_)=>return Some(view),
+    None=>(0.,s.file.duration),
+   };
+   view.clip=Some((s.request_key().to_owned(),a,b));
+  }
+ }
+ Some(view)
+}
+
+// A quick take owns its in-memory audio. Re-read the chosen range even if an
+// asset was replaced in place with the same byte length and file timestamps.
+fn quick_audio(fx:Fx,start:f64,end:f64)->Result<Audio,String>{
+ let tmp=tempfile::tempdir().map_err(|e|e.to_string())?;
+ let wav=tmp.path().join("source.wav");
+ studio::print_wav(fx,start,end,&wav)?;
+ let decoded=Audio(unsafe{okw_read(wide(&wav).as_ptr())});
+ if decoded.0==0{return Err("解码失败，请框选更短的片段".into())}
+ Ok(decoded)
+}
+
 fn source(fx:Fx,start:f64,end:f64,j:i32,id:i64)->Result<Done,String>{
- use std::hash::{Hash,Hasher};
- let mut key=std::collections::hash_map::DefaultHasher::new();
- let meta=std::fs::metadata(&fx.path).map_err(|e|e.to_string())?;
- (&fx.path,meta.len(),meta.modified().ok(),start.to_bits(),end.to_bits(),fx.pair,fx.reverse,fx.fade,fx.db.to_bits(),fx.cuts,format!("{:?}",fx.pro)).hash(&mut key);
- let dir=base()?.join("Sources").join(format!("wav-{:016x}",key.finish()));
- std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+ // Advanced presets refer to persistent paths. Keep those paths stable for
+ // identical audio, but never serve stale samples from a metadata-only cache.
+ use std::{hash::{Hash,Hasher},io::Read};
+ let root=base()?.join("Sources");
+ std::fs::create_dir_all(&root).map_err(|e|e.to_string())?;
+ let scratch=tempfile::tempdir_in(&root).map_err(|e|e.to_string())?;
+ let wav=scratch.path().join("source.wav");
  let name=fx.path.file_stem().unwrap_or_default().to_string_lossy().chars().take(52).collect::<String>();
+ let mut key=std::collections::hash_map::DefaultHasher::new();
+ fx.path.hash(&mut key);
+ studio::print_wav(fx,start,end,&wav)?;
+ {
+  let mut file=std::fs::File::open(&wav).map_err(|e|e.to_string())?;
+  let mut buf=[0u8;32768];
+  loop{
+   let n=file.read(&mut buf).map_err(|e|e.to_string())?;
+   if n==0{break}
+   key.write(&buf[..n]);
+  }
+ }
+ let dir=root.join(format!("wav-{:016x}",key.finish()));
+ std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
  let p=dir.join(format!("{name}.wav"));
- if !p.exists(){
- let tmp=dir.join(format!("{}.wav",uuid::Uuid::new_v4()));
- let created=studio::print_wav(fx,start,end,&tmp).and_then(|_|std::fs::rename(&tmp,&p).or_else(|e|if p.exists(){Ok(())}else{Err(e)}).map_err(|e|e.to_string()));
- let _=std::fs::remove_file(&tmp);created?;
+ if !p.is_file(){
+  std::fs::rename(&wav,&p).or_else(|e|if p.is_file(){Ok(())}else{Err(e)}).map_err(|e|e.to_string())?;
  }
  let a=Audio(unsafe{okw_read(wide(&p).as_ptr())});
  if a.0==0{return Err("解码失败，请框选更短的片段".into())}
@@ -113,21 +176,27 @@ fn generate(job:Snapshot,preview:bool,volume:f32,ticket:u64,solo:i32,cached:Opti
   (tmp,contact)
  };
  let p=tmp.path().join(match solo{1=>"01_SoloWhoosh.wav",2=>"01_SoloImpact.wav",_=>"01_Mix.wav"});
- let report=studio::scan(&p,0.,5.)?;
+ monitor_file(&p,tmp,contact,volume,ticket,None)
+}
+fn monitor_file(p:&Path,tmp:Arc<tempfile::TempDir>,contact:f32,volume:f32,ticket:u64,seek:Option<i32>)->Result<Done,String>{
+ let data=if seek.is_some(){bank::audio(p)?}else{std::fs::read(p).map_err(|e|e.to_string())?};
+ // Seek only in the temporary monitor stream. A drag always uses the complete original WAV.
+ let first=bank::seek_frame(data.len().saturating_sub(44)/8,seek.unwrap_or(0));
+ let report=studio::scan(p,first as f64/48000.,first as f64/48000.+5.)?;
  let rms=report.who_lufs.map(|x|x+20.*volume.max(0.000001).log10());
- let data=std::fs::read(p).map_err(|e|e.to_string())?;
  if data.len()<=44{return Err("没有试听数据".into())}
- let size=((data.len()-44)/2)as u32;
+ let samples=&data[44+8*first..];
+ let size=(samples.len()/2)as u32;
  let mut pcm=Vec::with_capacity(size as usize+44);
  pcm.extend_from_slice(b"RIFF");pcm.extend((36+size).to_le_bytes());pcm.extend_from_slice(b"WAVEfmt ");
  for z in [16u32,131073,48000,192000,1048580,0x61746164,size]{pcm.extend(z.to_le_bytes());}
  let mut pk=0.0f32;
  let mut bins=[0f32;140];
- for (i,part) in data[44..].chunks_exact(4).enumerate(){let raw=f32::from_le_bytes(part.try_into().unwrap());
- let k=i*140/((data.len()-44)/4);bins[k]=bins[k].max(raw.abs());let x=raw*volume;
+ for (i,part) in samples.chunks_exact(4).enumerate(){let raw=f32::from_le_bytes(part.try_into().unwrap());
+ let k=i*140/(samples.len()/4);bins[k]=bins[k].max(raw.abs());let x=raw*volume;
  pk=pk.max(x.abs());pcm.extend(((x.clamp(-1.,1.)*32767.).round()as i16).to_le_bytes());}
  std::fs::write(tmp.path().join("monitor.wav"),pcm).map_err(|e|e.to_string())?;
- Ok(Done::Heard(tmp,pk,rms,size as f32/192000.,ticket,volume,bins,scope::stereo(&data[44..]),contact))
+ Ok(Done::Heard(tmp,pk,rms,size as f32/192000.,ticket,volume,bins,if seek.is_some(){Vec::new()}else{scope::stereo(samples)},contact))
 }
 fn info(ui:&AppWindow,t:impl Into<slint::SharedString>){ui.set_who_status(t.into());}
 // Bounded FTS lookup on a worker. No folder walk or full table fallback.
@@ -456,12 +525,12 @@ impl Session{
   if !keep_wind{
    self.quick_mask&=0xf0;
    unsafe{okw_put(self.s,audio.0,1,wide(&path).as_ptr())}
-   self.ids[1]=id;
+   self.ids[1]=id;self.origins[0]=Some(path.clone());
    ui.set_pass_source(path.file_name().unwrap_or_default().to_string_lossy().to_string().into());
   }
   if !keep_hit{
    self.quick_mask&=0x0f;
-   self.hit_id=id;
+   self.hit_id=id;self.origins[1]=Some(path.clone());
    unsafe{okw_strike_source(self.s,1,audio.0)}
   }
   for (j,a,p) in parts{
@@ -565,14 +634,80 @@ impl Session{
  }}
  ui.set_who_running(self.refresh.is_some()||self.wait.is_some()||self.pending.is_some()||self.playing.is_some());
  }
+ // Workers own their audio/snapshot. Dropping the receiver prevents an old
+ // preview or an already-running export from becoming the new selection.
+ fn clear_quick(&mut self,ui:&AppWindow,library:bool){
+  if self.s!=0{self.stop();}
+  self.pending=None;self.discard=false;self.refresh=None;
+  self.started=false;self.approved=false;self.stale_export=true;self.export=None;
+  self.previews=Default::default();self.stems=None;self.active=0;
+  if library{
+   ui.set_pass_lock_wind(false);ui.set_pass_lock_hit(false);
+   self.impact_dir=None;ui.set_impact_folder("".into());
+   self.ids=[0;8];self.hit_id=0;self.quick_mask=0;
+   unsafe{okw_free(self.s)};self.s=0;
+  }
+  if !ui.get_pass_lock_wind(){ui.set_pass_source("".into());self.origins[0]=None;}
+  if !ui.get_pass_lock_hit(){self.origins[1]=None;}
+  ui.set_pass_layers("".into());ui.set_pass_ms(0);ui.set_pass_cursor(-1.);
+  ui.set_pass_wave(slint::Image::default());ui.set_pass_take(-1);
+  ui.set_who_running(false);
+ }
+ fn quick_job(&self,ui:&AppWindow,preview:bool)->Snapshot{
+  let t=settings(ui);
+  Snapshot(unsafe{okw_quick(self.s,preview as i32,t.pitch,t.pan,t.speed,t.impact,t.size,t.offset,
+   self.quick_mask,t.motion,ui.get_pass_duck(),t.direction,t.distance,t.doppler,t.curve,t.duration,t.fps)})
+ }
  fn run(&mut self,c:&Arc<Controller>,ui:&AppWindow,op:i32,x:i32,y:i32){
+ if ui.get_who_simple(){
+  if op==38 || op==10 && self.bank.open {
+   self.bank.clear(ui);
+   if op==38{self.run(c,ui,32,0,0);return}
+  }
+  if op==33 && !self.bank.open {
+   if self.pending.is_some(){
+    ui.set_pass_bank(false);info(ui,"请等本次生成结束后再打开生成库");return
+   }
+   if self.s!=0{self.stop();}
+   self.refresh=None;ui.set_pass_cursor(-1.);
+  }
+  if matches!(op,33..=37|39|40) || self.bank.open && op==11 {
+   self.bank.handle(c,ui,op,x,y);return
+  }
+  if self.bank.open && op==32{return}
+ }
+ // Recheck on every operation (including completion and reopen), even when
+ // Slint has not delivered the deferred selection-changed signal yet.
+ let mut picked_view=None;
+ if ui.get_who_simple()&&op!=10{
+  let Some(view)=current_view(c,ui)else{
+   if !matches!(op,11|32){info(ui,"素材切换中，请稍候");}
+   return
+  };
+  if let Some(old)=&self.quick_view{
+   let change=old.change(&view,self.from_pool,ui.get_pass_lock_wind()&&ui.get_pass_lock_hit());
+   if change!=Change::None{
+    let library=change==Change::Library;
+    self.clear_quick(ui,library);
+    self.quick_view=Some(view.clone());
+    self.from_pool=false;
+    ui.set_pass_solo(0);
+    info(ui,if library{"资源库已更新，请重新生成"}else if ui.get_pass_lock_wind(){
+     "Whoosh 已锁定，生成时只换撞击素材"
+    }else if ui.get_pass_lock_hit(){"Impact 已锁定，生成时只换掠过素材"}else{"选中素材已变更，点试听或选中生成"});
+   }
+  }
+  if op==32{return}
+  picked_view=Some(view);
+ }
  if self.s==0{self.s=unsafe{okw_new()};if self.s==0{info(ui,"初始化失败");return}}
  if matches!(op,0|7|8|10|14|16|17){self.refresh=None;}
  if matches!(op,0|10|14)||matches!(op,16|17)&&ui.get_who_follow(){self.cancel_layers();}
  if op==10&&ui.get_who_simple(){self.discard=self.pending.is_some();}
  if op==10{self.wait=None;self.stop();ui.set_who_running(self.pending.is_some());ui.set_who_items(Default::default());return}
  if op==11{self.poll(c,ui);return}
- if ui.get_who_simple(){
+ if let Some(view)=picked_view{
+  let op=if !self.started && self.pending.is_none() && matches!(op,7|22) && self.quick_view.is_some(){20}else{op};
   if op==0{ui.set_who_running(self.pending.is_some());info(ui,"选中或筛选素材生成 · A/B/C/D 同源对比 · 发送当前版本到 REAPER");return}
   if op==29{
    self.stale_export=true;
@@ -593,16 +728,27 @@ impl Session{
   }
   if matches!(op,26|27|28){
    if self.pending.is_some(){info(ui,"请等待当前任务完成");return}
-   if !self.started{info(ui,"请先生成一组声音");return}
+   let unlock=op==27&&ui.get_pass_lock_wind()||op==28&&ui.get_pass_lock_hit();
+   if !self.started&&!unlock{info(ui,"请先生成一组声音");return}
    if op==27||op==28{
-    if op==27{ui.set_pass_lock_wind(!ui.get_pass_lock_wind())}
-    else{ui.set_pass_lock_hit(!ui.get_pass_lock_hit())}
-    info(ui,match (ui.get_pass_lock_wind(),ui.get_pass_lock_hit()){
-     (true,true)=>"两组素材已锁定 · 可调参或导出",
-     (true,false)=>"已锁定 Whoosh · 下次只更换撞击素材",
-     (false,true)=>"已锁定 Impact · 下次只更换运动素材",
-     _=>"素材锁定已解除"
-    });
+    if !unlock{
+     let kind=if op==27{bank::Kind::Whoosh}else{bank::Kind::Impact};
+     let Some(bus)=kind.bus(ui.get_pass_motion(),ui.get_pass_impact())else{
+      info(ui,format!("{} 当前静音，请先启用该声部再锁定",kind.label()));return
+     };
+     let Some(origin)=self.origins[(op-27) as usize].clone()else{
+      info(ui,"原声已改变，请重新生成后再锁定");return
+     };
+     // Freeze the actual active take, independent of future parameter, source or tab changes.
+     let preview=self.stems.as_ref().map(|(dir,_)|dir.clone());
+     let job=if preview.is_none(){Some(self.quick_job(ui,true))}else{None};
+     browser::save(ui,kind,origin,bus,preview,job);
+     info(ui,format!("已锁定 {}，正在保存到生成库…",kind.label()));
+    }else{
+     info(ui,"已解除该声部锁定，生成库中的文件会保留");
+    }
+    if op==27{ui.set_pass_lock_wind(!unlock)}else{ui.set_pass_lock_hit(!unlock)}
+    if unlock{self.run(c,ui,32,0,0);}
     return
    }
    if x!=0&&(ui.get_pass_motion()==0||ui.get_pass_impact()==0){info(ui,"请在 Hybrid 下独听分层");return}
@@ -614,7 +760,7 @@ impl Session{
    self.stale_export=true;
    self.stems=None;
    if ui.get_pass_motion()==0||ui.get_pass_impact()==0{ui.set_pass_solo(0);}
-   ui.set_pass_offset(ui.get_pass_offset().clamp(ui.get_pass_min_offset(),150));
+   ui.set_pass_offset(ui.get_pass_offset().clamp(ui.get_pass_min_offset(),ui.get_pass_max_offset()));
    ui.set_pass_ms(0);
    self.approved=false;self.export=None;
    if self.started{self.stop();self.refresh=Some(Instant::now());ui.set_who_running(true);}
@@ -628,7 +774,8 @@ impl Session{
      Ok(None)=>return,Err(msg)=>{info(ui,msg);return}
     }
    }else{self.impact_dir=None;ui.set_impact_folder("".into());}
-   info(ui,"取材范围已更新，下次生成生效");return
+   if !ui.get_pass_lock_hit(){self.clear_quick(ui,false);self.quick_view=Some(view);}
+   info(ui,if ui.get_pass_lock_hit(){"Impact 已锁定，解锁后再生成可换库"}else{"取材范围已更新，请重新生成"});return
   }
   if matches!(op,20|21|22|31){
    let keep_wind=ui.get_pass_lock_wind();
@@ -650,11 +797,8 @@ impl Session{
    if op!=20 && ui.get_ai_batch_searching(){info(ui,"请等筛选完成后再生成");return}
    let generation=c.search_generation.load(Ordering::Acquire);
    let picked=if op==20||op==31{
-    let state=c.slice.lock().unwrap();
-    let Some(s)=state.source.as_ref().filter(|s|!s.remote&&ui.get_waveform_ready())else{info(ui,"请选中音效并等待波形载入");return};
-    if c.selected.lock().unwrap().as_ref().map(|f|f.id)!=Some(s.file.id){info(ui,"波形切换中");return}
-    let (a,b)=state.selection.as_ref().filter(|k|k.source.file.id==s.file.id).map(|k|(k.range.start_seconds(),k.range.end_seconds())).unwrap_or((0.,s.file.duration));
-    Some((PathBuf::from(&s.file.file_path),s.file.id,a,b.min(a+30.)))
+    let Some(selected)=view.selected()else{info(ui,"请选中本地音效并等待对应波形载入");return};
+    Some(selected)
    }else{None};
    let mut req=c.request.lock().unwrap().clone();
    if op!=20&&!c.result_pages.lock().unwrap().matches_current_request(&req){info(ui,"正在更新筛选结果，请稍候");return}
@@ -667,7 +811,8 @@ impl Session{
     c.records.lock().unwrap().iter().filter(|f|!use_checked||checked.contains(&f.id)).cloned().collect::<Vec<_>>()
    }else{Vec::new()};
    if op!=20&&visible.is_empty(){info(ui,"当前筛选结果为空");return}
-   self.stop();ui.set_pass_cursor(-1.);self.refresh=None;self.approved=false;self.export=None;
+   self.clear_quick(ui,false);
+   self.quick_view=Some(view);self.from_pool=op==21;
    let(tx,rx)=mpsc::channel();self.pending=Some(rx);ui.set_who_running(true);
    info(ui,if op==20{"正在生成选中片段…"}else if op==31{"正在为选中片段匹配筛选素材…"}else if use_checked{"正在从多选素材中生成…"}else{"正在从筛选结果中生成…"});
    std::thread::spawn(move||{
@@ -698,12 +843,10 @@ impl Session{
      };
      if b<=a{return Err("片段为空".into())}
      let fx=Fx{path:path.clone(),track:2,..Default::default()};
-     match source(fx,a,b,1,id)?{Done::Loaded(audio,_,p,id)=>{
-      let parts=quick_parts(&audio,&path,pool,folder.as_deref(),random as usize,previous_hit.as_deref(),keep_hit)?;
-      if op==31&&parts.is_empty(){return Err("筛选范围内没有合适的配层 WAV，请扩大范围或改用选中生成".into())}
-      let _=p;
-      Ok(Done::Quick(audio,path,id,generation,parts))
-     },_=>unreachable!()}
+     let audio=quick_audio(fx,a,b)?;
+     let parts=quick_parts(&audio,&path,pool,folder.as_deref(),random as usize,previous_hit.as_deref(),keep_hit)?;
+     if op==31&&parts.is_empty(){return Err("筛选范围内没有合适的配层 WAV，请扩大范围或改用选中生成".into())}
+     Ok(Done::Quick(audio,path,id,generation,parts))
     })();
     let _=tx.send(result);
    });
@@ -716,7 +859,7 @@ impl Session{
  if op==0{self.draw(ui,0,0,0);}
  info(ui,"正在读取选中的 WAV 或波形选区…");return
  }
- if self.wait.is_some() && matches!(op,7|8){return}
+ if self.wait.is_some() && matches!(op,7|8|9|12|13|15){info(ui,"正在切换素材，请稍候");return}
  let send_to_reaper=op==9&&ui.get_who_simple()&&self.export.is_none();
  let mut cmd=if send_to_reaper{8}else{op};
  if op<=3{
@@ -766,10 +909,10 @@ impl Session{
  if list.is_empty(){info(ui,"当前结果页没有其它素材");return}
  let f=list[uuid::Uuid::new_v4().as_u128() as usize%list.len()];(PathBuf::from(&f.file_path),f.id,0.,f.duration.min(10.))
  }else{
- let state=c.slice.lock().unwrap();let Some(s)=state.source.as_ref().filter(|s|!s.remote&&ui.get_waveform_ready())else{info(ui,"请选择本地素材并等待波形就绪");return};
- if c.selected.lock().unwrap().as_ref().map(|f|f.id)!=Some(s.file.id){info(ui,"波形切换中，请稍后再试");return}
- let (a,b)=state.selection.as_ref().filter(|k|k.source.file.id==s.file.id).map(|k|(k.range.start_seconds(),k.range.end_seconds())).unwrap_or((0.,s.file.duration));
- (PathBuf::from(&s.file.file_path),s.file.id,a,b)};
+ let Some(View{row:Some((id,path)),clip:Some((_,a,b)),..})=current_view(c,ui)else{
+  info(ui,"请选择本地素材并等待对应波形就绪");return
+ };
+ (path,id,a,b)};
  let b=if cmd==18{b.min(a+30.)}else{b};if b-a>30.||b<=a{info(ui,"请框选 30 秒以内的非空片段");return}
  let mut fx=FX.lock().unwrap().clone().filter(|v|cmd!=5&&v.path==path).unwrap_or(Fx{path,..Default::default()});
  if cmd!=5{fx.cuts=studio::cuts();}
@@ -781,7 +924,7 @@ impl Session{
  // A direct send can become an export while the previous slider change
  // is still waiting for its preview. This snapshot already includes it.
  if !preview{self.refresh=None;self.stale_export=false;}
- let job=Snapshot(unsafe{if ui.get_who_simple(){okw_quick(self.s,preview as i32,ui.get_pass_pitch(),ui.get_pass_pan(),ui.get_pass_speed(),ui.get_pass_impact(),ui.get_pass_size(),ui.get_pass_offset(),self.quick_mask,ui.get_pass_motion(),ui.get_pass_duck())}else{okw_snapshot(self.s,preview as i32)}});
+ let job=if ui.get_who_simple(){self.quick_job(ui,preview)}else{Snapshot(unsafe{okw_snapshot(self.s,preview as i32)})};
  if job.0==0{info(ui,"请启用至少一层，并检查 WAV / Grain 层是否已加载");return}
  if preview{self.stop();ui.set_pass_cursor(-1.);c.command(AudioCommand::Pause);}
  let solo=if preview&&ui.get_who_simple(){ui.get_pass_solo()}else{0};
@@ -794,7 +937,7 @@ impl Session{
  }
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
- let make_session=||std::cell::RefCell::new(Session{takes:Default::default(),previews:Default::default(),active:0,stems:None,hit_id:0,quick_mask:0,impact_dir:None,matching:None,s:0,discard:false,pending:None,cache:None,playing:None,export:None,stale_export:false,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
+ let make_session=||std::cell::RefCell::new(Session{bank:Default::default(),origins:Default::default(),takes:Default::default(),previews:Default::default(),active:0,stems:None,hit_id:0,quick_view:None,from_pool:false,quick_mask:0,impact_dir:None,matching:None,s:0,discard:false,pending:None,cache:None,playing:None,export:None,stale_export:false,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
  let session=make_session();let simple=make_session();
  ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){let current=if ui.get_who_simple(){&simple}else{&session};if let Ok(mut s)=current.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
 }
