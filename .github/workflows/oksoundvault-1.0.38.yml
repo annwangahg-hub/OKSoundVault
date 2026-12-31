@@ -9,15 +9,19 @@ permissions:
 concurrency: oksoundvault-1.0.38
 jobs:
   tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [TestWorkspace, TestDesktop]
     runs-on: windows-2022
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Run workspace and desktop tests
+      - name: Run ${{ matrix.suite }}
         shell: pwsh
-        run: ./tools/package-1.0.38.ps1 -TestWorkspace
+        run: ./tools/package-1.0.38.ps1 -${{ matrix.suite }}
   windows:
     if: github.repository == 'annwangahg-hub/OKSoundVault' && github.ref == 'refs/heads/main'
     runs-on: windows-2022

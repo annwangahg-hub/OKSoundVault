@@ -1,4 +1,4 @@
-param([switch]$TestWorkspace)
+param([switch]$TestWorkspace, [switch]$TestDesktop)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Split-Path $PSScriptRoot)
@@ -33,14 +33,24 @@ $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16'
 $env:CARGO_PROFILE_RELEASE_OPT_LEVEL='1'
 $env:CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL='0'
 $env:RUST_MIN_STACK='33554432'
-if ($TestWorkspace) {
+if ($TestWorkspace -or $TestDesktop) {
+    # GitHub Windows runners otherwise return an 8.3 alias for the profile
+    # directory. Scanned files and paths supplied by fixtures must use the
+    # same root, including for comparisons while a file is offline.
+    $testRoot = Join-Path ($env:RUNNER_TEMP ?? $work) ("sv-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+    New-Item -ItemType Directory -Path $testRoot | Out-Null
+    $env:TMP = $testRoot
+    $env:TEMP = $testRoot
     $env:SLINT_EMIT_DEBUG_INFO='1'
     $env:CARGO_PROFILE_DEV_DEBUG='0'
     $env:CARGO_PROFILE_TEST_DEBUG='0'
     $env:CARGO_INCREMENTAL='0'
-    cargo +stable test --workspace --exclude audiolib-desktop --all-targets --locked --no-fail-fast -j 2 -- --test-threads=2
-    # Avoid running both large Slint compilations at once.
-    cargo +stable test -p audiolib-desktop --all-targets --locked --no-fail-fast -j 1 -- --test-threads=2
+    if ($TestDesktop) {
+        # Avoid running both large Slint compilations at once.
+        cargo +stable test -p audiolib-desktop --all-targets --locked --no-fail-fast -j 1 -- --test-threads=2
+    } else {
+        cargo +stable test --workspace --exclude audiolib-desktop --all-targets --locked --no-fail-fast -j 2 -- --test-threads=2
+    }
     return
 }
 $env:SLINT_EMIT_DEBUG_INFO='0'

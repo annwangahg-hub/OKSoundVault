@@ -308,7 +308,7 @@ async fn batches_answer_pending_then_ok_not_modified_and_missing() {
     assert_eq!(reply.items[2].n, Some(0));
     assert_eq!(reply.items[2].peaks.as_deref(), Some(""));
 
-    // The list etag shares its hash with the detail waveform (buckets=128, colors=0).
+    // Detail decodes use the pinned file handle namespace. Check both exact keys.
     let detail = call(
         f.state.clone(),
         Method::GET,
@@ -319,7 +319,15 @@ async fn batches_answer_pending_then_ok_not_modified_and_missing() {
     )
     .await;
     let detail_etag = detail.headers()[header::ETAG].to_str().unwrap().to_string();
-    assert_eq!(format!("{}-l1\"", detail_etag.trim_end_matches('"')), etag);
+    use audiolib_server::{list_waveform::{list_etag, list_params}, stream, waveform::WaveformKey};
+    assert_eq!(detail.status(), StatusCode::OK);
+    let source = f.sounds.join("tone.wav").canonicalize().unwrap();
+    let version = stream::file_etag(&fs::metadata(&source).unwrap());
+    let key = |version: &str| {
+        WaveformKey::new(f.state.library_id(), tone, &source, version, &list_params())
+    };
+    assert_eq!(etag, list_etag(key(&version).hash()));
+    assert_eq!(detail_etag, key(&format!("pinned-{version}")).etag(false));
 
     // `known` turns matching items into not_modified (no peaks).
     let known = format!(
