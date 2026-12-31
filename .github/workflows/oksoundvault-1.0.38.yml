@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: oksoundvault-1.0.38
+concurrency: oksoundvault-1.0.38-${{ github.sha }}
 jobs:
   tests:
     strategy:
@@ -14,11 +14,15 @@ jobs:
       matrix:
         suite: [TestWorkspace, TestDesktop]
     runs-on: windows-2022
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Compile desktop tests and Windows loader
+        if: matrix.suite == 'TestDesktop'
+        shell: pwsh
+        run: ./tools/package-1.0.38.ps1 -TestDesktop -CompileOnly
       - name: Run ${{ matrix.suite }}
         shell: pwsh
         run: ./tools/package-1.0.38.ps1 -${{ matrix.suite }}

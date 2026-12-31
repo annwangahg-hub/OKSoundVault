@@ -185,6 +185,14 @@ fn child_then_parent_incremental_scan_repairs_descendants_without_detaching_chil
         2
     );
     assert_eq!(provider.folders(Some(root_id)).unwrap()[0].id, child_id);
+    // Reproduce a stale rollup left by a previous build. The next scan
+    // has neither file changes nor parent changes to trigger a refresh.
+    Connection::open(provider.database_path()).unwrap().execute(
+        "UPDATE folders SET total_file_count=0 WHERE id=?1", [root_id]
+    ).unwrap();
+    scan(&service, &root, true);
+    assert_eq!(provider.get_folder(root_id).unwrap().file_count, 2);
+    assert_eq!(provider.get_folder(child_id).unwrap().file_count, 2);
     scan(&service, &child, false); // A narrow scan must preserve the wider tree's parent.
     assert_eq!(provider.folders(None).unwrap()[0].id, root_id);
     assert_eq!(provider.folders(Some(root_id)).unwrap()[0].id, child_id);

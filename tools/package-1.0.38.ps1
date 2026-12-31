@@ -1,4 +1,4 @@
-param([switch]$TestWorkspace, [switch]$TestDesktop)
+param([switch]$TestWorkspace, [switch]$TestDesktop, [switch]$CompileOnly)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Split-Path $PSScriptRoot)
@@ -21,7 +21,7 @@ foreach ($name in 'audio-keyword-search','audiolib-explorer') {
         Copy-Item "$work/source/OKSoundVault-v1.0.15/.agents/skills/$name" $dest -Recurse
     }
 }
-. ./crates/audiolib-foley/fetch-model.ps1
+if (!(Test-Path ./crates/audiolib-foley/pose.onnx) -or (Get-FileHash ./crates/audiolib-foley/pose.onnx).Hash -ne '1AD4F8D6C2F776A9967DB3993C9CA740BC350104F9D37C151DC183FC29A464AD') { . ./crates/audiolib-foley/fetch-model.ps1 }
 . ./tools/prepare-asio.ps1
 $env:CXXFLAGS='/EHsc'
 $env:CC='clang-cl'
@@ -47,8 +47,14 @@ if ($TestWorkspace -or $TestDesktop) {
     $env:CARGO_INCREMENTAL='0'
     if ($TestDesktop) {
         # Avoid running both large Slint compilations at once.
-        cargo +stable test -p audiolib-desktop --all-targets --locked --no-fail-fast -j 1 -- --test-threads=2
+        $desktopArgs = @('test', '-p', 'audiolib-desktop', '--all-targets', '--locked', '--no-fail-fast', '-j', '1')
+        if ($CompileOnly) {
+            cargo +stable @desktopArgs --no-run
+        } else {
+            cargo +stable @desktopArgs -- --test-threads=2
+        }
     } else {
+        cargo +stable test --locked -p audiolib-db --features scanner --test scan_regressions -j 2 -- --test-threads=2
         cargo +stable test --workspace --exclude audiolib-desktop --all-targets --locked --no-fail-fast -j 2 -- --test-threads=2
     }
     return

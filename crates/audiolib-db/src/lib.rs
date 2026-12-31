@@ -1807,11 +1807,25 @@ fn finish_scan_transaction(
     let unchanged = !cleanup && progress.state == audiolib_core::ScanState::Completed
         && progress.errors == 0 && progress.added == 0 && progress.updated == 0
         && progress.removed == 0 && progress.processed == progress.unchanged;
-    if !unchanged || !tx.query_row(
-        "SELECT COALESCE((SELECT status='completed' FROM scan_sessions WHERE id<?1 ORDER BY id DESC LIMIT 1),0)",
-        [progress.session_id], |row|row.get::<_,bool>(0)
-    ).map_err(db_error)? {
+    // A wider scan can adopt an existing child without probing a single WAV.
+    // Also repair old undercounts when the hierarchy is already correct. Read
+    // only the root and the session marker on the common unchanged path.
+    let can_reuse_totals = if unchanged {
+        let root_id = path_identity::folder_id(tx, &folder_path_text(root))?;
+        tx.query_row(
+            "SELECT COALESCE((SELECT status='completed' FROM scan_sessions
+                WHERE id<?1 ORDER BY id DESC LIMIT 1),0)
+             AND NOT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name='scan_reparented')
+             AND EXISTS(SELECT 1 FROM folders WHERE id=?2 AND total_file_count>=?3)",
+            params![progress.session_id, root_id, progress.unchanged as i64],
+            |row| row.get::<_, bool>(0),
+        ).map_err(db_error)?
+    } else {
+        false
+    };
+    if !can_reuse_totals {
         refresh_folder_statistics(tx)?;
+        tx.execute_batch("DROP TABLE IF EXISTS temp.scan_reparented").map_err(db_error)?;
     }
     let status = match progress.state {
         audiolib_core::ScanState::Running => "running",
@@ -4059,6 +4073,9 @@ fn ensure_folder_with(
             )
             .map_err(db_error)?;
             repair_folder_subtree(conn, id)?;
+            // Transactional, writer-local marker shared across probe batches.
+            conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS scan_reparented(flag INTEGER)")
+                .map_err(db_error)?;
             albums::refresh_folder_membership(conn, id)?;
             dir_search::bump_generation(conn)?;
         } else {

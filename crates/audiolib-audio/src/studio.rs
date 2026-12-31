@@ -255,9 +255,11 @@ for i in (j..4096).step_by(n){let b=i+n/2;let x=c*re[b]-s*im[b];let y=s*re[b]+c*
 let idx=|i:i32|((20.*1000f32.powf(i as f32/60.)*4096./rate.max(1) as f32).round() as usize).clamp(1,2047);
 (0..60).map(|i|{let p=(idx(i)..idx(i+1).max(idx(i)+1)).map(|j|re[j].hypot(im[j])).fold(0.,f32::max);(1.+20.*(p/1024.).log10()/80.).clamp(0.,1.)}).collect()
 }
+#[cfg(feature = "playback")]
 pub fn print_wav(fx:Fx,a:f64,b:f64,dest:&Path)->Result<(),String>{
     print_cancellable(fx,a,b,dest,&AtomicBool::new(false))
 }
+#[cfg(feature = "playback")]
 pub fn print_cancellable(fx:Fx,a:f64,b:f64,dest:&Path,cancel:&AtomicBool)->Result<(),String>{
 let fx=fx.effective();
 let Some(chain)=fx.pro.chain.clone() else{return render(fx,a,b,dest,cancel)};
@@ -284,6 +286,7 @@ let mut tmp=tempfile::NamedTempFile::new_in(dest.parent().unwrap_or(Path::new(".
 std::io::copy(&mut std::fs::File::open(output).map_err(|e|e.to_string())?,&mut tmp).map_err(|e|e.to_string())?;
 tmp.persist_noclobber(dest).map_err(|e|e.to_string())?;Ok(())
 }
+#[cfg(feature = "playback")]
 fn render(fx:Fx,a:f64,b:f64,dest:&Path,cancel:&AtomicBool)->Result<(),String>{
 use std::io::{Write,Seek};
 let mut d=Decoder::open(&fx.path).map_err(|e|e.to_string())?;
@@ -340,6 +343,7 @@ drop(out);if result.is_err(){let _=std::fs::remove_file(dest);}result
  a=[1.,1.];p.monitor(&mut a);assert_eq!(a,[0.,0.]);
  assert_eq!(p.envelope(10.,80.),0.5);assert_eq!(p.envelope(40.,30.),0.5);
 }
+#[cfg(feature = "playback")]
 #[test]fn pro_render(){
  let Some(path)=std::env::var_os("PRO_TEST") else{return};
  let dir=tempfile::tempdir().unwrap();
@@ -363,6 +367,7 @@ drop(out);if result.is_err(){let _=std::fs::remove_file(dest);}result
  assert!(msg.matches("-20.").count()==3,"{msg}");
 }
 
+#[cfg(feature = "playback")]
 #[test]
 fn track_route_roundtrip(){
  let dir=tempfile::tempdir().unwrap();
@@ -387,6 +392,7 @@ fn track_route_roundtrip(){
  assert_eq!(std::fs::read(src).unwrap(),h);
 }
 
+#[cfg(feature = "playback")]
 /// Project only the requested viewport. Fine mono views use actual summed PCM.
 pub fn track_view(data:&crate::WaveformData,path:&Path,start:f64,cancel:&AtomicBool)->Option<crate::WaveformData>{
  let (track,pair)=FX.lock().ok()?.as_ref().filter(|f|f.path==path&&f.track>0).map(|f|(f.track,f.pair))?;
