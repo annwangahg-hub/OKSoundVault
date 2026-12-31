@@ -2,7 +2,7 @@ name: Release OKSoundVault 1.0.38
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/oksoundvault-1.0.38.yml']
+    paths: ['.github/workflows/oksoundvault-1.0.38.yml', 'tools/package-1.0.38.ps1']
   workflow_dispatch:
 permissions:
   contents: read

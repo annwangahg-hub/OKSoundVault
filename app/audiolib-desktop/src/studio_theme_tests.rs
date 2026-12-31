@@ -589,6 +589,7 @@ fn classic_transport_uses_confirmed_phases_and_guards_unavailable_actions() {
     for id in [DEFAULT_THEME, DEFAULT_V2_THEME] {
         for chinese in [false, true] {
             let ui = fixture(chinese);
+            ui.set_monitor_source_channels(2);
             apply_theme(&ui, id);
             let actions = Rc::new(RefCell::new(Vec::new()));
             let observed = actions.clone();
@@ -698,9 +699,9 @@ fn classic_transport_uses_confirmed_phases_and_guards_unavailable_actions() {
             }
             confirm_transport(&ui, PlaybackState::Ready, 0.0);
             for (label, mono) in if chinese {
-                [("循环整个声音", false), ("单声道监听", true)]
+                [("循环整个声音", false), ("当前素材声道", true)]
             } else {
-                [("Repeat sound", false), ("Mono monitoring", true)]
+                [("Repeat sound", false), ("Clip channels", true)]
             } {
                 let action = player_action(&ui, label);
                 assert_eq!(action.accessible_checkable(), Some(true));

@@ -467,7 +467,7 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
     });
     settle();
     snapshot_if_requested(&ui, "ai-search-panel");
-    click(&ui, "生成查询建议");
+    click(&ui, "生成 AI 查询建议");
     assert!(actions.borrow().contains(&(2, 0)));
     assert!(
         ElementHandle::find_by_accessible_label(&ui, "AI 生成进度")
@@ -484,7 +484,7 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
     );
     let count = actions.borrow().len();
     click(&ui, "生成 AI 查询建议");
-    click(&ui, "生成查询建议");
+    click(&ui, "生成 AI 查询建议");
     assert_eq!(
         actions.borrow().len(),
         count,

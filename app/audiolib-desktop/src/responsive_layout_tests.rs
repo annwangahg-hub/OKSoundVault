@@ -462,19 +462,19 @@ fn pane_dividers_follow_absolute_pointer_movement_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
     for chinese in [false, true] {
         let ui = window(chinese, 2200.0, 900.0);
-        near(ui.get_sidebar_width(), 240.0);
-        near(ui.get_inspector_width(), 320.0);
+        near(ui.get_sidebar_width(), 192.0);
+        near(ui.get_inspector_width(), 256.0);
         let results_before = element(&ui, "AppWindow::results-column").size().width;
 
         let left = begin_drag(&ui, divider_label(chinese, false));
         move_drag(&ui, left, 24.0);
-        near(ui.get_sidebar_preferred_width(), 264.0);
-        near(ui.get_sidebar_width(), 264.0);
+        near(ui.get_sidebar_preferred_width(), 216.0);
+        near(ui.get_sidebar_width(), 216.0);
         move_drag(&ui, left, 48.0);
-        near(ui.get_sidebar_preferred_width(), 288.0);
-        near(ui.get_sidebar_width(), 288.0);
+        near(ui.get_sidebar_preferred_width(), 240.0);
+        near(ui.get_sidebar_width(), 240.0);
         move_drag(&ui, left, 36.0);
-        near(ui.get_sidebar_preferred_width(), 276.0);
+        near(ui.get_sidebar_preferred_width(), 228.0);
         end_drag(&ui, left, 36.0);
         near(
             element(&ui, "AppWindow::results-column").size().width,
@@ -483,13 +483,13 @@ fn pane_dividers_follow_absolute_pointer_movement_in_both_languages() {
 
         let right = begin_drag(&ui, divider_label(chinese, true));
         move_drag(&ui, right, -24.0);
-        near(ui.get_inspector_preferred_width(), 344.0);
-        near(ui.get_inspector_width(), 344.0);
+        near(ui.get_inspector_preferred_width(), 280.0);
+        near(ui.get_inspector_width(), 280.0);
         move_drag(&ui, right, -48.0);
-        near(ui.get_inspector_preferred_width(), 368.0);
-        near(ui.get_inspector_width(), 368.0);
+        near(ui.get_inspector_preferred_width(), 304.0);
+        near(ui.get_inspector_width(), 304.0);
         move_drag(&ui, right, -36.0);
-        near(ui.get_inspector_preferred_width(), 356.0);
+        near(ui.get_inspector_preferred_width(), 292.0);
         end_drag(&ui, right, -36.0);
         near(
             element(&ui, "AppWindow::results-column").size().width,

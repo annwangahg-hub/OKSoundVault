@@ -11320,14 +11320,15 @@ mod tests {
         volume.set_accessible_value("-12");
         assert!((ui.get_volume_db() + 12.0).abs() < 0.01);
         volume.mock_single_click(PointerEventButton::Left);
-        assert!((ui.get_volume_db() + 30.0).abs() < 0.2);
+        // The center detent is unity, with 12 dB of headroom.
+        assert!(ui.get_volume_db().abs() < 0.2);
         ui.window().dispatch_event(WindowEvent::KeyPressed {
             text: Key::RightArrow.into(),
         });
         ui.window().dispatch_event(WindowEvent::KeyReleased {
             text: Key::RightArrow.into(),
         });
-        assert!((ui.get_volume_db() + 29.9).abs() < 0.01);
+        assert!((ui.get_volume_db() - 0.1).abs() < 0.01);
         assert_eq!(volume_label(gain_from_db(-6.0)).as_str(), "-6.0 dB");
         assert_eq!(volume_label(0.0).as_str(), "−∞ dB");
 

@@ -62,10 +62,11 @@ fn player_toggles_publish_their_current_state_in_every_theme_and_language() {
     for theme in THEME_IDS {
         for chinese in [false, true] {
             let ui = window(theme, chinese);
+            ui.set_monitor_source_channels(2);
             for label in if chinese {
-                ["循环整个声音", "单声道监听"]
+                ["循环整个声音", "当前素材声道"]
             } else {
-                ["Repeat sound", "Mono monitoring"]
+                ["Repeat sound", "Clip channels"]
             } {
                 let control = action(&ui, label);
                 assert_eq!(

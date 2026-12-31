@@ -12,9 +12,9 @@ fn pane_keyboard_arrows_resize_in_visual_direction_and_obey_limits() {
         let ui = window(chinese);
         click_divider(&ui, false);
         key(&ui, slint::platform::Key::RightArrow);
-        near(ui.get_sidebar_preferred_width(), 256.0);
+        near(ui.get_sidebar_preferred_width(), 208.0);
         key(&ui, slint::platform::Key::LeftArrow);
-        near(ui.get_sidebar_preferred_width(), 240.0);
+        near(ui.get_sidebar_preferred_width(), 192.0);
         for _ in 0..30 {
             key(&ui, slint::platform::Key::RightArrow);
         }
@@ -26,9 +26,9 @@ fn pane_keyboard_arrows_resize_in_visual_direction_and_obey_limits() {
 
         click_divider(&ui, true);
         key(&ui, slint::platform::Key::LeftArrow);
-        near(ui.get_inspector_preferred_width(), 336.0);
+        near(ui.get_inspector_preferred_width(), 272.0);
         key(&ui, slint::platform::Key::RightArrow);
-        near(ui.get_inspector_preferred_width(), 320.0);
+        near(ui.get_inspector_preferred_width(), 256.0);
         for _ in 0..30 {
             key(&ui, slint::platform::Key::LeftArrow);
         }

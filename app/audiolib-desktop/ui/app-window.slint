@@ -2285,10 +2285,14 @@ export component AppWindow inherits Window {
     in-out property <string> search-entry-text: root.query;
     callback entry-history(string, int) -> string;
     changed search-entry-text => { root.entry-history(root.search-entry-text, 0); }
-    changed query => { if !root.ai-visible { root.search-entry-text = root.description-display(root.query); } }
+    // Plain queries also work before the controller registers its description callbacks.
+    pure function keyword-draft() -> string {
+        return root.description-active(root.query) ? root.description-display(root.query) : root.query;
+    }
+    changed query => { if !root.ai-visible { root.search-entry-text = root.keyword-draft(); } }
     changed ai-prompt => { if root.ai-visible { root.search-entry-text = root.ai-prompt; } }
     changed ai-visible => {
-        root.search-entry-text = root.ai-visible ? root.ai-prompt : root.description-display(root.query);
+        root.search-entry-text = root.ai-visible ? root.ai-prompt : root.keyword-draft();
         if Theme.modern-style { studio-search-input.focus(); } else { search-input.focus(); }
     }
     public function edit-search-entry() {
@@ -3098,7 +3102,9 @@ export component AppWindow inherits Window {
     in-out property <float> volume-db: -6.0;
     private property <float> audition-premute-db: -12;
     private property <bool> audition-show-remaining: false;
-    out property <bool> volume-adjusting: Theme.modern-style ? studio-audition.volume-adjusting : audition.volume-adjusting;
+    out property <bool> volume-adjusting: Theme.modern-style
+        ? studio-audition.volume-adjusting || (studio-monitor.visible && studio-monitor.has-focus)
+        : audition.volume-adjusting || (classic-monitor.visible && classic-monitor.has-focus);
     in property <string> volume-label: "-6.0 dB";
     in property <float> view-start: 0;
     in property <float> view-end: 0;
@@ -4848,12 +4854,12 @@ export component AppWindow inherits Window {
                                 if root.recent-open {root.recent-open = false;} else {root.show-recent();}
                             }
                         }
-                        if !root.ai-visible: Rectangle {
+                        Rectangle {
                             width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
-                            border-radius: 5px; background: desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
-                            Text { text: root.chinese ? "≈ 描述" : "≈ Smart"; color:Theme.on-accent; font-weight:600;
+                            border-radius: 5px; background: root.ai-visible ? Theme.accent.with-alpha(0.15) : desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: !root.ai-visible && root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
+                            Text { text: root.ai-visible ? (root.chinese ? "AI 描述" : "AI text") : (root.chinese ? "≈ 描述" : "≈ Smart"); color:root.ai-visible ? Theme.accent : Theme.on-accent; font-weight:600;
                                 font-size:Theme.font(12); horizontal-alignment:center; vertical-alignment:center; }
-                            desc-hit := TouchArea { enabled: !root.background-blocked; clicked => { root.toggle-description(); search-input.focus(); } }
+                            desc-hit := TouchArea { enabled: !root.ai-visible && !root.background-blocked; clicked => { root.toggle-description(); search-input.focus(); } }
                         }
                         search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
                             input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
@@ -4955,12 +4961,12 @@ export component AppWindow inherits Window {
                             if root.recent-open {root.recent-open = false;} else {root.show-recent();}
                         }
                     }
-                        if !root.ai-visible: Rectangle {
+                        Rectangle {
                         width: 64px * Theme.ui-scale; height: 26px * Theme.ui-scale;
-                        border-radius: 5px; background: studio-desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
-                        Text { text: root.chinese ? "≈ 描述" : "≈ Smart"; color:Theme.on-accent; font-weight:600;
+                        border-radius: 5px; background: root.ai-visible ? Theme.accent.with-alpha(0.15) : studio-desc-hit.has-hover ? Theme.accent-hover : Theme.accent; border-width: !root.ai-visible && root.description-active(root.query) ? 2px : 0px; border-color: Theme.ink;
+                        Text { text: root.ai-visible ? (root.chinese ? "AI 描述" : "AI text") : (root.chinese ? "≈ 描述" : "≈ Smart"); color:root.ai-visible ? Theme.accent : Theme.on-accent; font-weight:600;
                             font-size:Theme.font(12); horizontal-alignment:center; vertical-alignment:center; }
-                        studio-desc-hit := TouchArea { enabled: !root.background-blocked; clicked => { root.toggle-description(); studio-search-input.focus(); } }
+                        studio-desc-hit := TouchArea { enabled: !root.ai-visible && !root.background-blocked; clicked => { root.toggle-description(); studio-search-input.focus(); } }
                     }
                     studio-search-input := LineEdit { text-module: 1; horizontal-stretch: 1; min-width: 70px * Theme.ui-scale; enabled: !root.background-blocked; text <=> root.search-entry-text;
                             input-label: root.ai-visible ? (root.chinese ? "AI 声音描述" : "AI sound description") : (root.chinese ? "搜索关键词" : "Search keywords");
@@ -5715,8 +5721,10 @@ export component AppWindow inherits Window {
                                 Label { text-module: 2; width: 72px * Theme.ui-scale; text: root.page-label; horizontal-alignment: center; }
                                 Action { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-next && !root.searching; icon: @image-url("icons/chevron-right.svg"); action-label: root.chinese ? "下一页搜索结果" : "Next results page"; clicked => { root.page-requested(1); } }
                                 if !root.compact-studio: FxKey { width: 48px; height: 26px; y: (parent.height - self.height) / 2; caption: "FX"; lit: root.fx-visible; clicked => {root.fx-visible = !root.fx-visible; if (!root.fx-visible) {root.studio-tool(98);} } }
-                                if root.width > 1360px * Theme.ui-scale: VolumeSlider {
-                                    width: 144px * Theme.ui-scale;
+                                classic-monitor := VolumeSlider {
+                                    visible: root.width > 1360px * Theme.ui-scale;
+                                    enabled: self.visible;
+                                    width: self.visible ? 144px * Theme.ui-scale : 0px;
                                     y: (parent.height - self.height) / 2;
                                     label: root.chinese ? "试听音量" : "Monitor gain";
                                     value <=> root.volume-db;
@@ -6671,8 +6679,10 @@ export component AppWindow inherits Window {
                                 if true: Label { text-module: 2; width: 72px * Theme.ui-scale; text: root.page-label; horizontal-alignment: center; }
                                 if true: StudioAction { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-next && !root.searching; label: "›"; action-label: root.chinese ? "下一页搜索结果" : "Next results page"; clicked => { root.page-requested(1); } }
                                 if !root.compact-studio: FxKey { width: 48px; height: 26px; y: (parent.height - self.height) / 2; caption: "FX"; lit: root.fx-visible; clicked => {root.fx-visible = !root.fx-visible; if (!root.fx-visible) {root.studio-tool(98);} } }
-                                if root.width > 1360px * Theme.ui-scale: VolumeSlider {
-                                    width: 144px * Theme.ui-scale;
+                                studio-monitor := VolumeSlider {
+                                    visible: root.width > 1360px * Theme.ui-scale;
+                                    enabled: self.visible;
+                                    width: self.visible ? 144px * Theme.ui-scale : 0px;
                                     y: (parent.height - self.height) / 2;
                                     label: root.chinese ? "试听音量" : "Monitor gain";
                                     value <=> root.volume-db;

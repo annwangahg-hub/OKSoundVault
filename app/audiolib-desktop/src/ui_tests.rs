@@ -569,6 +569,7 @@ fn scan_progress_controls_pause_resume_cancel_and_guard_terminal_phases() {
 fn classic_transport_keeps_separate_play_pause_and_shared_transform_state() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = AppWindow::new().unwrap();
+    ui.set_monitor_source_channels(2);
     ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
     ui.set_audio_ready(true);
     ui.set_playback_state(2);
@@ -600,7 +601,7 @@ fn classic_transport_keeps_separate_play_pause_and_shared_transform_state() {
     ui.show().unwrap();
     click_label(&ui, "Play");
     click_label(&ui, "Pause");
-    click_label(&ui, "Mono monitoring");
+    click_label(&ui, "Clip channels");
     // A round trip through Studio must retain the toggled transform state.
     crate::theme::apply_theme(&ui, audiolib_core::config::STUDIO_THEME);
     crate::theme::apply_theme(&ui, audiolib_core::config::DEFAULT_THEME);
@@ -681,6 +682,7 @@ fn studio_workbench_view_menu_reaches_library_and_inspector_without_the_rail() {
 fn audition_buttons_have_distinct_transport_actions_and_submit_transform_settings() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = AppWindow::new().unwrap();
+    ui.set_monitor_source_channels(2);
     crate::theme::apply_theme(&ui, audiolib_core::config::STUDIO_THEME);
     ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
     ui.set_audio_ready(true);
@@ -698,7 +700,7 @@ fn audition_buttons_have_distinct_transport_actions_and_submit_transform_setting
     });
     ui.show().unwrap();
     // Play and Pause share one toggle whose label follows the transport.
-    for label in ["Play", "Pause", "Mono monitoring", "Repeat sound"] {
+    for label in ["Play", "Pause", "Clip channels", "Repeat sound"] {
         ui.set_playing(label == "Pause");
         assert_eq!(
             ElementHandle::find_by_accessible_label(&ui, "Pause")
@@ -3045,7 +3047,7 @@ fn pending_scan_dialog_guards_inputs_and_cancels_with_button_or_escape() {
             click_label(
                 &ui,
                 if chinese {
-                    "选择文件夹…"
+                    "选择文件夹（可多选）"
                 } else {
                     "Browse folders…"
                 },
@@ -3171,7 +3173,7 @@ fn folder_scan_dialog_browses_preserves_cancelled_draft_and_guards_submission() 
             },
         );
         let browse = if chinese {
-            "选择文件夹…"
+            "选择文件夹（可多选）"
         } else {
             "Browse folders…"
         };
@@ -3921,7 +3923,7 @@ fn audition_sliders_keep_bilingual_accessible_names_in_both_themes() {
             ui.on_volume_db_requested(move |db| observed.borrow_mut().push(db));
             ui.show().unwrap();
             for (label, minimum, maximum) in [
-                (if chinese { "音量" } else { "Volume" }, -60.0, 0.0),
+                (if chinese { "音量" } else { "Volume" }, -60.0, 12.0),
                 (
                     if chinese {
                         "波形可视范围"
@@ -5418,10 +5420,10 @@ fn playback_progress_moves_each_frame_and_corrects_engine_snapshots_continuously
     let played = ElementHandle::find_by_accessible_label(&ui, "Played waveform region")
         .next()
         .unwrap();
-    assert_eq!(
-        played.accessible_value().unwrap().parse::<f32>().unwrap(),
-        6.06
-    );
+    // Assistive technology follows the smoothed cursor shown on screen.
+    let position = played.accessible_value().unwrap().parse::<f32>().unwrap();
+    assert!((position - (5.0 + 10.0 * before_snapshot)).abs() < 0.0001);
+    assert!((ui.get_play_position() - 6.06).abs() < 0.0001);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
     let after_snapshot = played_fraction(&ui);
     assert!(after_snapshot > before_snapshot);

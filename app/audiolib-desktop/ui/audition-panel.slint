@@ -530,22 +530,30 @@ export component VolumeSlider inherits Rectangle {
         animate height { duration: Theme.motion-fast; }
         Rectangle { x: 0px; height: parent.height; width: parent.width * root.fraction; border-radius: parent.border-radius; background: Theme.accent; }
     }
-    Rectangle {
+    thumb := Rectangle {
         width: (root.emphasized ? 14px : 10px) * Theme.ui-scale; height: self.width; border-radius: self.width / 2;
         x: root.inset + root.span * root.fraction - self.width / 2; y: (parent.height - self.height) / 2;
         background: touch.pressed ? Theme.accent : Theme.ink; border-width: 2px * Theme.ui-scale; border-color: Theme.accent;
         opacity: root.enabled ? 1 : 0.45;
         animate width, background { duration: Theme.motion-fast; easing: ease-out; }
     }
+    private property <length> drag-offset;
     touch := TouchArea {
         enabled: root.enabled; mouse-cursor: pointer;
         pointer-event(event) => {
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                 focus.focus();
-                root.set-from(self.mouse-x);
+                // Preserve the grab point when pressing either edge of the thumb.
+                let offset = self.mouse-x - (root.inset + root.span * root.fraction);
+                if abs(offset) <= thumb.width / 2 {
+                    root.drag-offset = offset;
+                } else {
+                    root.drag-offset = 0px;
+                    root.set-from(self.mouse-x);
+                }
             }
         }
-        moved => { if self.pressed { root.set-from(self.mouse-x); } }
+        moved => { if self.pressed { root.set-from(self.mouse-x - root.drag-offset); } }
         double-clicked => { root.set(root.reset-value); }
         scroll-event(event) => {
             let delta = event.delta-y != 0px ? event.delta-y : event.delta-x;
@@ -2071,8 +2079,8 @@ component WorkbenchAuditionPanel inherits Rectangle {
                 time-touch := TouchArea { mouse-cursor: pointer; clicked => { root.show-remaining = !root.show-remaining; } }
             }
         }
-        Rectangle { row: 0; col: 3; width: (root.narrow ? 398px : 440px) * Theme.ui-scale * root.font-factor; vertical-stretch: 1; min-height: max(64px * Theme.ui-scale, Theme.font(20) + 40px * Theme.ui-scale);
-            transform-controls := HorizontalLayout { width: parent.width; height: max(32px * Theme.ui-scale, Theme.font(20) + 12px * Theme.ui-scale); y: max(0px, min((parent.height - self.height) / 2, parent.height - self.height - 24px * Theme.ui-scale)); spacing: 8px * Theme.ui-scale;
+        Rectangle { row: 0; col: 3; width: (root.narrow ? 398px : 440px) * Theme.ui-scale * root.font-factor; vertical-stretch: 1; min-height: max(86px * Theme.ui-scale, Theme.font(20) + 66px * Theme.ui-scale);
+            transform-controls := HorizontalLayout { width: parent.width; height: max(32px * Theme.ui-scale, Theme.font(20) + 12px * Theme.ui-scale); y: max(0px, (parent.height - self.height - 54px * Theme.ui-scale) / 2); spacing: 8px * Theme.ui-scale;
                 transforms := TransformPair {
                     y: (parent.height - self.height) / 2; chinese: root.chinese; enabled: root.ready;
                     pitch-text <=> root.pitch-text; rate-text <=> root.rate-text;
@@ -2112,25 +2120,6 @@ component WorkbenchAuditionPanel inherits Rectangle {
                     source-channels: root.monitor-source-channels; output-channels: root.monitor-output-channels;
                     select-mode(mono, pair) => { root.mono = mono; root.stereo-pair = pair; root.track-change(mono,pair); root.transform(root.pitch-text, root.rate-text, mono, root.repeat); }
                 }
-            VariationControl {
-                y: (parent.height - self.height) / 2;
-                compact: true; chinese: root.chinese;
-                count <=> root.variation-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; busy: root.variation-busy;
-                available: root.variation-available;
-                generate => { root.generate-variations(); }
-            }
-            ClassicTool {
-                width: 65px * Theme.ui-scale; height: 24px * Theme.ui-scale; y: (parent.height - self.height) / 2;
-                checkable: true; active: root.who-open; label: "Whoosh"; hint: root.who-open ? "收起 Whoosh，返回素材库" : "展开 Whoosh";
-                clicked => { root.open-whoosh(); }
-                Text {x: 0px; y: 0px; width: parent.width; height: parent.height; text: "Whoosh"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
-            }
-            ClassicTool {
-                width: 65px * Theme.ui-scale; height: 24px * Theme.ui-scale; y: (parent.height - self.height) / 2;
-                checkable: true; active: root.layer-open; label: "OKLayer"; hint: root.layer-open ? "收起 OKLayer，返回素材库" : "展开 OKLayer";
-                clicked => { root.open-layer(); }
-                Text {x: 0px; y: 0px; width: parent.width; height: parent.height; text: "OKLayer"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
-            }
                 Rectangle { width: 1px; height: 14px * Theme.ui-scale; y: (parent.height - self.height) / 2; background: Theme.border; }
                 Tool { width: 22px * Theme.ui-scale; height: 24px * Theme.ui-scale; subtle: true; symbol: "−"; symbol-size: Theme.font(14); label: root.chinese ? "缩小波形" : "Zoom out"; enabled: root.waveform-progress >= 1 && root.ready && root.zoom > 1; clicked => { root.zoom-change(0.5); } }
                 Tool { width: 22px * Theme.ui-scale; height: 24px * Theme.ui-scale; subtle: true; symbol: "+"; symbol-size: Theme.font(14); label: root.chinese ? "放大波形" : "Zoom in"; enabled: root.waveform-progress >= 1 && root.ready && root.zoom < 128; clicked => { root.zoom-change(2); } }
@@ -2138,6 +2127,31 @@ component WorkbenchAuditionPanel inherits Rectangle {
                 Rectangle { width: 1px; height: 14px * Theme.ui-scale; y: (parent.height - self.height) / 2; background: Theme.border; }
                 Tool { width: 24px * Theme.ui-scale; height: 24px * Theme.ui-scale; subtle: true; icon-size: 17px * Theme.ui-scale; icon: @image-url("icons/peaks.svg"); label: root.chinese ? "波形显示设置" : "Peak display settings"; tip-align: 1; clicked => { root.peaks(); } }
                 Tool { width: 24px * Theme.ui-scale; height: 24px * Theme.ui-scale; subtle: true; icon-size: 17px * Theme.ui-scale; icon: root.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-up.svg"); label: root.expanded ? (root.chinese ? "收起试听波形" : "Compact audition waveform") : (root.chinese ? "展开试听波形" : "Expand audition waveform"); tip-align: 1; active: root.expanded; clicked => { root.expanded-requested(!root.expanded); } }
+            }
+            // Generation tools have their own row so the waveform controls stay reachable.
+            HorizontalLayout {
+                width: parent.width; height: 24px * Theme.ui-scale;
+                y: transform-controls.y + transform-controls.height + 30px * Theme.ui-scale;
+                alignment: end; spacing: 6px * Theme.ui-scale;
+                VariationControl {
+                    y: (parent.height - self.height) / 2;
+                    compact: true; chinese: root.chinese;
+                    count <=> root.variation-count; variant-mode <=> root.variant-mode; variant-strength <=> root.variant-strength; busy: root.variation-busy;
+                    available: root.variation-available;
+                    generate => { root.generate-variations(); }
+                }
+                ClassicTool {
+                    width: 65px * Theme.ui-scale; height: 24px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+                    checkable: true; active: root.who-open; label: "Whoosh"; hint: root.who-open ? "收起 Whoosh，返回素材库" : "展开 Whoosh";
+                    clicked => { root.open-whoosh(); }
+                    Text {x: 0px; y: 0px; width: parent.width; height: parent.height; text: "Whoosh"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
+                }
+                ClassicTool {
+                    width: 65px * Theme.ui-scale; height: 24px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+                    checkable: true; active: root.layer-open; label: "OKLayer"; hint: root.layer-open ? "收起 OKLayer，返回素材库" : "展开 OKLayer";
+                    clicked => { root.open-layer(); }
+                    Text {x: 0px; y: 0px; width: parent.width; height: parent.height; text: "OKLayer"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(12); font-weight: 700;}
+                }
             }
         }
         VerticalLayout { row: 0; col: 2; horizontal-stretch: 1; min-width: 220px * Theme.ui-scale; spacing: 0px;

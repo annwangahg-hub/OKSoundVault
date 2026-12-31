@@ -137,7 +137,7 @@ pub(crate) const STUDIO_PALETTE: Palette = Palette {
 
 /// Cool graphite layers and mist-silver actions, with the original player layout.
 pub(crate) const DEFAULT_V2_PALETTE: Palette = Palette {
-    bg: 0xff1b_1d21,
+    bg: 0xff1b_1e22,
     panel: 0xff24_272c,
     raised: 0xff31_353c,
     hover: 0xff41_474d,
@@ -148,7 +148,7 @@ pub(crate) const DEFAULT_V2_PALETTE: Palette = Palette {
     muted: 0xffab_b5bf,
     accent: 0xff70_cbc7,
     accent_hover: 0xffa4_e5dc,
-    mint: 0xff8d_a7c9,
+    mint: 0xffa1_bbdc,
     apricot: 0xffff_e195,
     coral: 0xffd8_acaa,
     on_accent: 0xff22_2a30,
@@ -606,7 +606,7 @@ mod tests {
         use slint::platform::{PointerEventButton, WindowEvent};
 
         i_slint_backend_testing::init_no_event_loop();
-        // Studio uses its own volume control; these themes share ThemedSlider.
+        // Both players use the same center-zero control.
         for id in [DEFAULT_THEME, DEFAULT_V2_THEME] {
             for chinese in [false, true] {
                 for scale in [1.0, 1.5, 2.0] {
@@ -618,21 +618,12 @@ mod tests {
                     ui.set_chinese(chinese);
                     ui.show().unwrap();
                     let label = if chinese { "音量" } else { "Volume" };
-                    let volume = ElementHandle::find_by_element_type_name(&ui, "ThemedSlider")
-                        .find(|widget| {
-                            widget
-                                .query_descendants()
-                                .match_accessible_role(AccessibleRole::Slider)
-                                .match_predicate(move |element| {
-                                    element.accessible_label().as_deref() == Some(label)
-                                })
-                                .find_first()
-                                .is_some()
-                        })
-                        .expect("the themed volume slider");
+                    let volume = ElementHandle::find_by_accessible_label(&ui, label)
+                        .find(|item| item.accessible_role() == Some(AccessibleRole::Slider))
+                        .expect("the player volume slider");
                     let thumb = volume
                         .query_descendants()
-                        .match_id("ThemedSlider::thumb")
+                        .match_id("VolumeSlider::thumb")
                         .find_first()
                         .expect("painted volume thumb");
                     for initial in [-60.0, -30.0, 0.0] {
