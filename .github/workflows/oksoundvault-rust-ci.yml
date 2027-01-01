@@ -1,0 +1,65 @@
+name: OKSoundVault Rust CI
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Windows / ${{ matrix.task }}
+    runs-on: windows-2022
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [TestWorkspace, TestDesktop, Package]
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify toolchain and build inputs
+        id: inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Select-String -Path app/audiolib-desktop/Cargo.toml -Pattern '^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $scriptPath = "./tools/package-$version.ps1"
+          if (!(Test-Path -LiteralPath $scriptPath)) { throw "Missing $scriptPath" }
+          "script=$scriptPath" >> $env:GITHUB_OUTPUT
+          rustc +stable -vV
+          $llvm = & 'C:\Program Files\LLVM\bin\clang-cl.exe' --version
+          "llvm=$(($llvm | Select-Object -First 1) -replace '[^a-zA-Z0-9.-]','_')" >> $env:GITHUB_OUTPUT
+      - name: Restore Cargo registry and compiled dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: oksv-win2022-${{ matrix.task }}-${{ steps.inputs.outputs.llvm }}-${{ hashFiles('.cargo/config.toml', 'tools/prepare-asio.ps1') }}
+          cache-workspace-crates: 'false'
+          cache-on-failure: 'true'
+      # Cargo builds and runs the desktop suite in one invocation. Avoid
+      # repeating VS setup, archive extraction and the --no-run Cargo pass.
+      - name: Build and verify ${{ matrix.task }}
+        shell: pwsh
+        env:
+          BUILD_SCRIPT: ${{ steps.inputs.outputs.script }}
+          TASK: ${{ matrix.task }}
+        run: |
+          switch ($env:TASK) {
+            'TestDesktop'   { & $env:BUILD_SCRIPT -TestDesktop }
+            'TestWorkspace' { & $env:BUILD_SCRIPT -TestWorkspace }
+            'Package'       { & $env:BUILD_SCRIPT }
+            default         { throw "Unknown task $env:TASK" }
+          }
