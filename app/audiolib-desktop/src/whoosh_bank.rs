@@ -1,6 +1,20 @@
 // Only the rendered bus is collected. Original assets and REAPER projects stay separate.
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, time::SystemTime};
 
+// Keep banks separate even when multiple library databases live in one folder.
+pub(super) fn library_root(database: &Path) -> Result<PathBuf, String> {
+    let parent = database.parent().filter(|p| p.is_absolute())
+        .ok_or("无法确定当前音效库的目录")?;
+    let file = database.file_name().ok_or("缺少音效库文件名")?;
+    let mut name = file.to_os_string();
+    if file.eq_ignore_ascii_case("library.db") {
+        name = "OKWhoosh".into();
+    } else {
+        name.push(".OKWhoosh");
+    }
+    Ok(parent.join(name))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Kind { Whoosh, Impact }
 
@@ -145,6 +159,18 @@ pub(super) fn collect(root: &Path, origin: &Path, kind: Kind, cached: Option<&Pa
 mod tests {
     use super::*;
     use Kind::{Impact, Whoosh};
+
+    #[test]
+    fn banks_follow_database_location_and_do_not_overlap() {
+        let parent = std::env::temp_dir().join("素材库 01");
+        let first = library_root(&parent.join("library.db")).unwrap();
+        assert_eq!(first, parent.join("OKWhoosh"));
+        let other = library_root(&parent.join("火焰.db")).unwrap();
+        assert_ne!(other, first);
+        assert_eq!(other, parent.join("火焰.db.OKWhoosh"));
+        assert_ne!(first, library_root(&parent.join("B/library.db")).unwrap());
+        assert!(library_root(Path::new("library.db")).is_err());
+    }
 
     #[test]
     fn seek_is_frame_aligned_and_bounded() {

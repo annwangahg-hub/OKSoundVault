@@ -676,7 +676,7 @@ impl Session{
   if matches!(op,33..=37|39|40) || self.bank.open && op==11 {
    self.bank.handle(c,ui,op,x,y);return
   }
-  if self.bank.open && op==32{return}
+  if self.bank.open && op==32{self.bank.handle(c,ui,op,x,y);return}
  }
  // Recheck on every operation (including completion and reopen), even when
  // Slint has not delivered the deferred selection-changed signal yet.
@@ -751,7 +751,7 @@ impl Session{
      let job=self.quick_job(ui,true);
      let saving=Arc::new(AtomicBool::new(true));
      self.saving[(op-27) as usize]=saving.clone();
-     browser::save(ui,kind,origin,bus,preview,job,saving);
+     browser::save(ui,c.provider().database_path().to_owned(),kind,origin,bus,preview,job,saving);
      info(ui,format!("正在保存 {} 到生成库…",kind.label()));
      return
     }else{

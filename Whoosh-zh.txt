@@ -2,6 +2,10 @@ OKSoundVault · Whoosh Windows 版
 
 完整解压到单独的文件夹，先退出旧版，再启动 OKSoundVault.exe。沿用原来的用户配置和素材库。本版本无需另装 OK Whoosh 或 REAPER。打开导出的 RPP 工程需要安装 REAPER。
 
+下一版 · 生成库位置
+
+锁定生成的 WAV 跟随当前音效库数据库保存。默认 library.db 旁使用 OKWhoosh 文件夹，其他数据库使用「数据库文件名.OKWhoosh」，下面分 Whoosh 和 Impact。生成库的「打开文件夹」可直达新位置。旧文件保留在 %LOCALAPPDATA%\\AudioLibEdits\\Whoosh\\Library，不会自动搬移或混入新库。
+
 v1.0.38 · 试听与生成库
 
 - 音效库开启自动试听后，单击条目或小波形从头播放，同一条再次点击也会重播。按住 Alt 单击小波形可从指定位置试听。

@@ -4,6 +4,8 @@
 
 [1.0.38 发布流程](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53088404148) 已成功，按决定跳过桌面全量复测。下述保存修复尚未发布。
 
+锁定生成的 WAV 跟随当前音效库数据库保存。默认 library.db 旁使用 OKWhoosh 文件夹，其他数据库使用「数据库文件名.OKWhoosh」，下面分 Whoosh 和 Impact。生成库的「打开文件夹」可直达新位置。旧文件保留在 %LOCALAPPDATA%\\AudioLibEdits\\Whoosh\\Library，不会自动搬移或混入新库。
+
 锁定 Whoosh 或 Impact 后，写入并回读核对 WAV 才点亮锁定按钮。预览缺失或损坏时从当前快照重新渲染，成功后清除生成库筛选。
 
 ## 历史快照（发布前）
