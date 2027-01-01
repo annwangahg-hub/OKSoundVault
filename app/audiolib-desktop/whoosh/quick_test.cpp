@@ -442,7 +442,134 @@ void testPassPoint(){
   }
  }
 }
+void testImpactMaterial(){
+ constexpr int n=48000,h=2880;
+ Track x(n);
+ using impact_body::process;
+ assert(!process(x,h,.5,.55,1.));
+ assert(!process(x,-1,.5,.55,1.));
+ assert(!process(x,n-20,.5,.55,1.));
+ for(int i=h;i<n;i++)x[i].l=x[i].r=.3*sin(tau*76.*i/48000);
+ auto original=x;
+ assert(!process(x,h,.5,.55,1.));
+ for(int i=0;i<n;i++)assert(x[i].l==original[i].l&&x[i].r==original[i].r);
+ for(int i=h;i<n;i++)x[i].l=x[i].r=.1*sin(tau*200.*i/48000);
+ auto y=impact_body::lower(x,h);
+ int rising=0;
+ for(int i=12000;i<36000;i++)rising+=y[i].l<=0&&y[i+1].l>0;
+ assert(abs(rising-50)<=1&&peakOf(y)>.02);
+ for(int i=h;i<n;i++){
+  double z=.1*sin(tau*1269.*i/8192.);
+  x[i].l+=z;x[i].r-=z;
+ }
+ auto ring=x;impact_body::deRing(ring,h);
+ auto sidePower=[](const Track&w){
+  double sum=0;
+  for(int i=8000;i<20000;i++)sum+=pow(w[i].l-w[i].r,2.);
+  return sum;
+ };
+ double delta=10*log10(sidePower(ring)/sidePower(x));
+ assert(delta < -6.);
+ auto a=x,b=x;
+ assert(process(a,h,.5,.55,1.)&&process(b,h,.5,.55,1.));
+ for(int i=0;i<n;i++){
+  assert(isfinite(a[i].l)&&isfinite(a[i].r));
+  assert(a[i].l==b[i].l&&a[i].r==b[i].r);
+  if(i<h-48)assert(a[i].l==0.&&a[i].r==0.);
+ }
+ for(int v:{0,50,100})for(int hit:{0,48,2399,n-3200}) {
+  auto c=x;process(c,hit,.5,v*.01,.5+.015*v);
+  for(auto f:c)assert(isfinite(f.l)&&isfinite(f.r));
+ }
+ printf("PASS: 200 Hz -> %d Hz. Persistent upper-bin ring %.2f dB. Repeatable PCM, bass bypass, edge times and silence OK.\n",rising*2,delta);
+ // Exercise source analysis, quiet fallback, one-sided sources and exact
+ // repeatability without depending on the user's recordings.
+ Sample synthetic;synthetic.hz=48000;synthetic.v.resize(480);
+ assert(impact_burst::texture(synthetic,1.).empty());
+ synthetic.v.resize(48000);
+ assert(impact_burst::texture(synthetic,1.).empty());
+ uint32_t state=429;
+ for(auto& sample:synthetic.v){
+  state=state*1664525u+1013904223u;
+  sample=float((double(state)/4294967296.-.5)*.6);
+ }
+ auto burst=impact_burst::texture(synthetic,1.);
+ assert(burst.size()==31000&&peakOf(burst)>.01);
+ assert(impact_body::level(burst,0,impact_burst::pre+18*48)==0.);
+ assert(impact_body::level(burst,impact_burst::pre+460*48,31000)==0.);
+ for(int sampleRate:{22050,48000,96000}){
+  synthetic.hz=sampleRate;
+  if(sampleRate==96000)synthetic.side=synthetic.v; // left silent
+  Track flight(n),punch(n),mix(n);
+  for(int i=0;i<n;i++){
+   double wind=.07*sin(tau*612*i/48000.);
+   double p=i>=h?.22*exp((h-i)/5500.)*sin(tau*76*(i-h)/48000.):0.;
+   flight[i]={wind,wind};punch[i]={p,p};mix[i]={wind+p,wind+p};
+  }
+  auto original=punch;
+  impact_burst::render(mix,punch,synthetic,h,.5,1.,.55,1.,0.,.87);
+  double change=0.;
+  for(int i=0;i<n;i++){
+   assert(abs(punch[i].l+flight[i].l-mix[i].l)<1.e-10);
+   assert(abs(punch[i].r+flight[i].r-mix[i].r)<1.e-10);
+   change+=abs(punch[i].l-original[i].l);
+  }
+  assert(change>.01);
+  assert(gainFor(mix,.87)>.999999&&gainFor(punch,.87)>.999999);
+ }
+ // An already loud flight requires independent punch attenuation.
+ Track wind(n),hot(n);
+ for(int i=0;i<n;i++){
+  double a=.13*sin(tau*113*i/48000.),b=.92*sin(tau*997*i/48000.);
+  wind[i]={a,.5*a};hot[i]={b,.8*b};
+ }
+ double g=impact_burst::safeGain(wind,hot,.87);
+ assert(g>0&&g<1.);
+ for(int i=0;i<n;i++){scale(hot[i],g);wind[i].l+=hot[i].l;wind[i].r+=hot[i].r;}
+ assert(gainFor(wind,.87)>.999999&&gainFor(hot,.87)>.999999);
+ printf("PASS: burst envelope, mono, silent left, multiple rates, protected wind, peak and rolling loudness.\n");
+ // Repeated high peaks, not a sustained loud/bright source, trip the detector.
+ Track chatter(31000);
+ for(auto& f:chatter)f={.025,-.025};
+ assert(impact_burst::chatter(chatter)==0.);
+ for(int j=impact_burst::pre+48*68;j<impact_burst::pre+48*305;j+=48*50)
+  for(int i=j;i<j+480;i++)chatter[i]={.28,.18};
+ auto risk=impact_burst::chatter(chatter);
+ assert(risk>.9);
+ auto bins=impact_burst::spectrum(chatter),copy=bins;
+ impact_burst::disperseRattle(copy,0.);
+ assert(copy==bins);
+ impact_burst::disperseRattle(copy,risk);
+ for(size_t i=0;i<copy.size();i++)assert(abs(abs(copy[i])-abs(bins[i]))<1.e-9);
+ assert(bins!=copy);
+ printf("PASS: stable inputs bypass rattle control, repeating clicks trigger it, magnitude preserved.\n");
+ // A material profile must ignore recording gain and isolated sharp peaks.
+ using impact_burst::Colour;
+ vector<double> power(32769,1.);
+ Colour dark,bright,louder,oneRing;
+ for(size_t i=0;i<power.size();i++)power[i]=1./pow(i+10.,2.);
+ dark.observe(power);
+ for(double& p:power)p*=100.;
+ louder.observe(power);
+ power[2600]=1.e6;
+ oneRing.observe(power);
+ fill(power.begin(),power.end(),.0001);
+ bright.observe(power);
+ auto darkDb=dark.gains(0.),brightDb=bright.gains(0.);
+ for(size_t i=0;i<5;i++){
+  assert(isfinite(darkDb[i])&&isfinite(brightDb[i]));
+  assert(abs(darkDb[i]-louder.gains(0.)[i])<1.e-8);
+  assert(abs(louder.gains(0.)[i]-oneRing.gains(0.)[i])<.03);
+ }
+ assert(darkDb[0]>darkDb[4]+3.);
+ assert(brightDb[4]>brightDb[0]+3.);
+ assert(brightDb[2]<=2.25&&brightDb[3]<=2.25);
+ assert(bright.gains(1.)[4]<brightDb[4]);
+ printf("PASS: gain-independent profiles, bright vs dark separation, narrow-line rejection, upper-mid caps.\n");
+}
+
 int main(){
+ testImpactMaterial();
  testRecordedContact();
  testContactTexture();
  testContactSwell();

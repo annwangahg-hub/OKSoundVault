@@ -2,6 +2,12 @@
 
 按提交回溯。后续在顶部追加日期、需求、修改、验证、遗留问题及提交链接。
 
+## 2027-01-01 · OKWhoosh Impact V18（未发布）
+
+- 在 [a7348ac](https://github.com/annwangahg-hub/OKSoundVault/commit/a7348ac457ab9343fee0eac6088d264343cdff24) 基础上，为快捷 Impact 和自动 Hybrid 接入同源降八度、持续窄峰抑制、五段爆发包络与反复弹响控制。根据原声频谱与高频衰减调整材质。见 [实现记录](https://github.com/annwangahg-hub/OKSoundVault/commits/main/app/audiolib-desktop/whoosh/impact_burst.hpp)。
+- Linux C++17 离线回归通过。三种素材 × 三种模式 × 预览和导出，共 18 次，逐一核对音频、分轨和工程标记。与 V17 相比，独立 Clean 及 Hybrid 的风声逐样本一致。与 a7348ac 相比，三组 Hybrid 风声因混合增益变化提高 1.94 至 7.24 dB。
+- 听感待确认。未执行 Windows 界面、锁定落盘或 REAPER 实机回放。未打包或发布。
+
 ## 2027-01-01 · AI 面板回归复测
 
 [512f203 冷轮](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53116341676/job/164481396896)工作区与打包成功，桌面主测试 796 通过、1 失败、268 忽略，热轮跳过。按 Slint 界面核对并更新自动搜索、提示词与当前搜索的测试文案，保留点击及断言。测速运行标题添加提交 SHA，待新一轮 Windows 冷热对照验证。

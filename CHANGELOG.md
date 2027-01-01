@@ -2,6 +2,8 @@
 
 ## 未发布
 
+OKWhoosh 的快捷 Impact 和自动 Hybrid 可从锁定素材提取爆发与尾音，按需补足低频，抑制持续窄峰与反复弹响。音色待审听。
+
 调整紧凑详情区高度和缓存测速隔离方式，修复菜单、音色和缩放测试。
 
 ## [1.0.38](https://github.com/annwangahg-hub/OKSoundVault/releases/tag/v1.0.38) · 2027-01-01

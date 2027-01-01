@@ -8,6 +8,8 @@ AudioLib Explorer uses Rust components and the Windows audio stack. The portable
 | rusqlite / SQLite | Library storage and FTS5 | MIT / SQLite public domain |
 | RustFFT 6.4.1 | Spectral edits and FIR convolution | MIT OR Apache-2.0 |
 | audio-stretch 0.1.0 | Fixed-duration pitch shifting based on Signalsmith Stretch | MIT |
+| [Signalsmith Stretch 1.3.2](https://github.com/Signalsmith-Audio/signalsmith-stretch/tree/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da) | OKWhoosh Impact pitch shifting (C++) | MIT |
+| [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear/tree/7bb1c8f36794d6980080ce817c91f8da8fe56a66) | FFT and STFT for Signalsmith Stretch | MIT |
 | Clack 0.2.0 and clap-sys 0.5.0 | Separate CLAP effect library | MIT OR Apache-2.0 |
 | CPAL 0.18.2 | WASAPI / ASIO output | Apache-2.0 |
 | Symphonia 0.6.1, including FLAC, Ogg and Vorbis components | Streaming WAV/PCM/ADPCM, FLAC and Ogg Vorbis decoding; Opus playback is not enabled | MPL-2.0 |
@@ -37,3 +39,55 @@ The pinned ASIO SDK archive is `ASIO-SDK_2.3.4_2025-10-15.zip`, SHA-256 `D5EBF0C
 SoundTouch is built from the pinned, bundled source in soundtouch-ffi 0.4.1; no runtime DLL download is needed. Its LGPL text is included in the portable notices. See [upstream](https://codeberg.org/soundtouch/soundtouch) and [Rust bindings](https://github.com/Cyanistic/soundtouch). Public redistribution of a statically linked build must also satisfy the LGPL relinking/source obligations.
 
 Compatibility notes: Apache-2.0, MIT, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 and MPL-2.0 (Symphonia and others, file-level copyleft) components can be combined with GPL-3.0-only. The SoundTouch crates declare LGPL-2.1; linking it statically into a GPL-3.0 program is permitted when the LGPL section on combined works is satisfied (corresponding source is provided, and users can relink or modify the library). If you redistribute binaries, keep the notices in `licenses/` and the source offer in place.
+
+## Signalsmith Stretch
+
+```text
+MIT License
+
+Copyright (c) 2022 Geraint Luff / Signalsmith Audio Ltd.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Signalsmith Linear
+
+```text
+MIT License
+
+Copyright (c) 2025 Signalsmith Audio
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

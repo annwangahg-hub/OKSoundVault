@@ -10,6 +10,9 @@ fn main() {
         println!("cargo:rerun-if-changed=whoosh/vault.cpp");
         println!("cargo:rerun-if-changed=whoosh/engine.hpp");
         println!("cargo:rerun-if-changed=whoosh/print_master.hpp");
+        println!("cargo:rerun-if-changed=whoosh/impact_body.hpp");
+        println!("cargo:rerun-if-changed=whoosh/impact_burst.hpp");
+        println!("cargo:rerun-if-changed=whoosh/third_party/stretch");
         assert!(std::process::Command::new("clang-cl").args(["/nologo","/utf-8","/O2","/MT","/EHsc","/std:c++17","/D_CRT_SECURE_NO_WARNINGS","/c","whoosh/vault.cpp"]).arg(format!("/Fo{}",obj.display())).status().unwrap().success());
         println!("cargo:rustc-link-arg={}",obj.display());
         for lib in ["user32","gdi32","comdlg32","shell32","libcpmt"] {println!("cargo:rustc-link-lib={lib}");}

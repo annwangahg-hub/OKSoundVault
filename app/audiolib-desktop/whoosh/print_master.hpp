@@ -1,6 +1,7 @@
 #pragma once
 #include <deque>
 #include <future>
+#include "third_party/stretch/signalsmith-stretch.h"
 
 // Offline, 48 kHz stereo. Apply identical mastering to the preview and the RPP.
 namespace whoosh_print {
@@ -3555,6 +3556,8 @@ bool recordedContact(Track& hit,const Sample& w,const Params& v,double amount,bo
  hit=std::move(shaped);
  return true;
 }
+#include "impact_body.hpp"
+#include "impact_burst.hpp"
 // Keep the contact near center. Measure the wind from 16 ms before to
 // 32 ms after the marker and let the release follow a little of its pan.
 // Return the local wind/hit energy ratio before the common mix gain.
@@ -3727,6 +3730,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
  auto&mix=tracks[8];
  const QuickFlight flight=quick?quick->flight:QuickFlight{};
  bool directPunch=false,clean=false;
+ Audio textureSource;int trigger=0;
  double gain=1.,ceiling=min(.87,pow(10.,v[CEILING]/20.));
  for(int j=0;j<8;j++){
   auto&stem=tracks[j];if(stem.empty())continue;
@@ -3750,9 +3754,23 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
     if(mode!=1&&impulse>0&&(matchedMask&64u)&&audible(v,6)&&!v[at(6,LOCK)]&&
        (*sources)[6]&&(*sources)[6]!=(*sources)[1])
      punch=naturalPunch(*(*sources)[6],v,int(stem.size()));
+    // The wind's rate excursion must not change which hit passes the
+    // low-frequency check. Analyse the same frozen strike as Impact-only.
+    const bool automatic=quick&&(mode==1||mode==2)&&impulse>0&&!(matchedMask&0xf0u);
+    bool rebuilt=false;
     if(mode==1||(mode==2&&impulse>0)){
-     auto strike=motionStrike(hitSrc,v,hitMask,int(stem.size()),impulse,mode==1);
-     if(mode==1)shapeImpact(strike,clamp(int(strike.size()*(v[PASSAT]+v[IMPACTSHIFT])*.01),0,int(strike.size())-1),impulse,sat(v[MASS]*.01));
+     auto strike=motionStrike(hitSrc,v,hitMask,int(stem.size()),impulse,automatic||mode==1);
+     if(mode==1||automatic){
+      int contact=clamp(int(strike.size()*(v[PASSAT]+v[IMPACTSHIFT])*.01),0,int(strike.size())-1);
+      double size=sat(v[MASS]*.01);
+      shapeImpact(strike,contact,impulse,size);
+      rebuilt=automatic&&impact_body::process(strike,contact,impulse,size,v[SPEEDP]*.01);
+      if(rebuilt&&hitSrc[1]&&audible(v,6)){
+       textureSource=hitSrc[1];trigger=contact;
+      }
+      if(!rebuilt&&mode==2)
+       strike=motionStrike(hitSrc,v,hitMask,int(stem.size()),impulse,false);
+     }
      double energy=maxEnergy(strike);
      if(energy>1.e-14){
       if(punch.empty())punch=std::move(strike);
@@ -3767,7 +3785,7 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
     // Blend from the stable source attack as Motion leaves zero.
     double mixMotion=sat(movement*2.);
     mixMotion*=mixMotion*(3.-2.*mixMotion);
-    if(mode==2&&mixMotion<1.&&!punch.empty()){
+    if(!rebuilt&&mode==2&&mixMotion<1.&&!punch.empty()){
      auto dryHit=motionStrike(hitSrc,v,hitMask,int(stem.size()),impulse,true);
      double e=maxEnergy(dryHit);
      if(e>1.e-14){
@@ -3780,8 +3798,8 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
     }
     const bool generatedHit=quick&&mode==2&&!(matchedMask&0xf0u)&&!punch.empty();
     bool ignition=false;
-    const bool fromRecording=generatedHit&&hitSrc[1]&&recordedContact(punch,*hitSrc[1],v,impulse,&ignition);
-    if(generatedHit&&!fromRecording)
+    const bool fromRecording=generatedHit&&!rebuilt&&hitSrc[1]&&recordedContact(punch,*hitSrc[1],v,impulse,&ignition);
+    if(generatedHit&&!rebuilt&&!fromRecording)
      defineContact(punch,v,impulse);
     if(mode==0)clean=cleanSweep(stem,*extra,v,*sources,matchedMask,flight);
     if(clean){
@@ -4051,6 +4069,10 @@ void finish(array<Track,9>&tracks,const Params&v,Accents* extra=nullptr,Guide gu
  gain=min(gain,gainFor(mix,ceiling));
  if(extra)for(auto&layer:*extra)for(auto&f:layer)scale(f,gain);
  for(auto&track:tracks)for(auto&f:track)scale(f,gain);
+ // Keep the flight bus at its protected level when adding the release.
+ if(textureSource&&extra)
+  impact_burst::render(mix,(*extra)[1],*textureSource,trigger,impulse,v[SPEEDP]*.01,
+                       sat(v[MASS]*.01),exp2(v[at(1,KEY)]/12.),balance,ceiling);
 }
 }
 
