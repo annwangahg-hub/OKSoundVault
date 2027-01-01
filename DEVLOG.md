@@ -2,6 +2,10 @@
 
 按提交回溯。后续在顶部追加日期、需求、修改、验证、遗留问题及提交链接。
 
+## 2027-01-01 · AI 面板回归复测
+
+[512f203 冷轮](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53116341676/job/164481396896)工作区与打包成功，桌面主测试 796 通过、1 失败、268 忽略，热轮跳过。按 Slint 界面核对并更新自动搜索、提示词与当前搜索的测试文案，保留点击及断言。测速运行标题添加提交 SHA，待新一轮 Windows 冷热对照验证。
+
 ## 2027-01-01 · 1.0.38 发布与首次缓存测速
 
 - [a7cf9fd](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53088404148) 发布成功，桌面复测按本次安排跳过。下载的 Windows x64 ZIP 共 95,975,569 字节，完整性检查通过，SHA256 为 `2dc8ef8ff2c79c8ec888a47e12fcb7bd0a6117d9ffe8fb05b05229051155509c`，与校验文件和更新清单一致。

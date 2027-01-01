@@ -1,5 +1,7 @@
 # 待查问题
 
+2027-01-01 [512f203 冷轮](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53116341676/job/164481396896)中，最初 31 项已有 30 项通过。仅 ai_panel_actions_and_provider_view_are_renderable 仍因找不到旧版自动搜索复选框文案失败。已对齐测试文案，待 Windows 复测。
+
 2027-01-01 [缓存冷轮桌面测试](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53096570660/job/164419794400) 中，最初 31 个失败用例已有 26 个通过。表格第 10 阶段超时未再出现。剩余五项为列宽重置、参考试听、隐藏页拖入参考、紧凑详情裁剪和高缩放 AI 推荐词可达性。本次修改待复测。
 
 ## 早期记录

@@ -1,4 +1,5 @@
 name: OKSoundVault Rust cache benchmark
+run-name: Rust cache benchmark · ${{ github.sha }}
 on:
   push:
     branches: [main]

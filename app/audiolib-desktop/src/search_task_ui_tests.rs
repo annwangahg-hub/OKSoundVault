@@ -560,7 +560,7 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
     assert_eq!(actions.borrow().len(), actions_before_plus + 1);
     assert_eq!(actions.borrow().last(), Some(&(24, 7)));
     assert!(!ui.get_ai_auto_search());
-    click(&ui, "生成后自动搜索 3 个任务");
+    click(&ui, "自动搜索前 3 项");
     assert!(ui.get_ai_auto_search());
     click(&ui, "查询全部推荐");
     assert!(actions.borrow().contains(&(20, 0)));
@@ -812,7 +812,7 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
     ui.global::<crate::Theme>().set_modern_style(false);
     ui.invoke_scroll_main_to_end();
     settle();
-    click(&ui, "编辑提示词");
+    click(&ui, "提示词");
     snapshot_if_requested(&ui, "ai-prompt-preset");
     // The editable prompt may outgrow a short or scaled sidebar. Its body can
     // scroll, while both search actions must remain reachable without scrolling.
@@ -836,9 +836,9 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
             click(
                 &ui,
                 if chinese {
-                    "在当前任务搜索"
+                    "当前搜索"
                 } else {
-                    "Search current task"
+                    "Search here"
                 },
             );
             click(
@@ -882,7 +882,7 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
     click(&ui, "保存提示词");
     assert!(actions.borrow().contains(&(15, 0)));
     click(&ui, "收起");
-    click(&ui, "生成后自动搜索 3 个任务");
+    click(&ui, "自动搜索前 3 项");
     assert!(!ui.get_ai_auto_search());
     click(&ui, "AI 搜索设置");
     assert!(ui.get_ai_settings());
