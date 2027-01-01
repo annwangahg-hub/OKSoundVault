@@ -1216,6 +1216,10 @@ fn child_timbre_search() {
     assert_eq!(f.ui.get_timbre_references().row_count(), references);
     f.ui.set_theme_stage(0);
     assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().kind, 2);
+    // Reference playback is disabled while the drop-triggered search runs.
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().name, "reference.wav");
     f.ui.invoke_timbre_action(41, 0);
     let c = f.c.clone();
     let file = reference.clone();
@@ -1391,15 +1395,20 @@ fn child_timbre_search() {
     f.ui.invoke_timbre_action(6, 0);
     f.ui.invoke_timbre_action(7, 0);
     assert!(!f.ui.get_timbre_busy());
+    // Batch drops belong to the reference editor. Start with the selected
+    // clip and add 16 distinct WAVs to exercise the 16-entry limit.
+    f.ui.invoke_timbre_action(2, 0);
+    assert!(f.ui.get_reference_dialog());
+    assert_eq!(f.ui.get_reference_draft().row_count(), 1);
     for i in 0..16 {
-        f.ui.invoke_timbre_drop(
-            sounds
-                .join(format!("sample-{i}.wav"))
-                .display()
-                .to_string()
-                .into(),
-        );
+        let path = f.root.join(format!("sample-{i}.wav"));
+        std::fs::copy(&reference, &path).unwrap();
+        f.ui.invoke_timbre_drop(path.display().to_string().into());
     }
+    assert_eq!(f.ui.get_reference_draft().row_count(), 16);
+    assert!(!f.ui.get_reference_note().is_empty());
+    f.ui.invoke_reference_edit(2, 0);
+    assert!(!f.ui.get_reference_dialog());
     assert_eq!(f.ui.get_timbre_references().row_count(), 16);
     f.ui.invoke_timbre_action(42, 0);
     assert_eq!(f.ui.get_timbre_references().row_count(), 15);
@@ -1766,9 +1775,24 @@ fn child_assisted_timbre() {
     assert!(!f.ui.get_timbre_busy());
     let incoming = f.root.join("next-reference.wav");
     std::fs::write(&incoming, &signal).unwrap();
-    let references = f.ui.get_timbre_references().row_count();
+    // A direct drop starts a fresh query. Verify the new identity, then
+    // verify that a drop into the editor appends without losing that file.
     f.ui.invoke_timbre_drop(incoming.display().to_string().into());
-    assert_eq!(f.ui.get_timbre_references().row_count(), references + 1);
+    assert!(f.ui.get_timbre_visible());
+    let references = f.ui.get_timbre_references();
+    assert_eq!(references.row_count(), 1);
+    assert_eq!(references.row_data(0).unwrap().name, "next-reference.wav");
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    f.ui.invoke_timbre_action(2, 0);
+    assert!(f.ui.get_reference_dialog());
+    f.ui.invoke_timbre_drop(dir.join("tone.wav").display().to_string().into());
+    f.ui.invoke_reference_edit(2, 0);
+    let updated = f.ui.get_timbre_references();
+    assert_eq!(updated.row_count(), references.row_count() + 1);
+    assert_eq!(updated.row_data(0).unwrap().name, "next-reference.wav");
+    assert_eq!(updated.row_data(1).unwrap().name, "tone.wav");
     assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
     f.ui.invoke_timbre_action(1, 0);
     f.ui.invoke_prepare_scan(0, dir.display().to_string().into());

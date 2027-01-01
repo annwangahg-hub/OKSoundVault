@@ -2944,6 +2944,14 @@ export component AppWindow inherits Window {
     out property <length> settings-page-bottom: root.settings-page == 0 ? audio-page.absolute-position.y + audio-page.height : root.settings-page == 1 ? appearance-page.absolute-position.y + appearance-page.height : root.settings-page == 2 ? search-settings-page.absolute-position.y + search-settings-page.height : root.settings-page == 3 ? sync-settings-page.absolute-position.y + sync-settings-page.height : cache-settings-page.absolute-position.y + cache-settings-page.height;
     out property <bool> settings-hidden-page-focused: (root.settings-page != 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page != 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page != 2 && (search-index-toggle.has-focus || search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page != 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page != 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus));
     out property <bool> settings-visible-page-focused: (root.settings-page == 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page == 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page == 2 && (search-index-toggle.has-focus || search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page == 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page == 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus)) || settings-nav-general.has-focus || settings-nav-search.has-focus || settings-nav-audio.has-focus || settings-nav-sync.has-focus || settings-nav-cache.has-focus || settings-title-close.has-focus || appearance-close.has-focus || settings-footer-apply.has-focus || settings-close-return.has-focus;
+    // Exercise the outer horizontal range separately from the AI tag lane.
+    public function pan-search-strip(fraction: float) {
+        if Theme.modern-style {
+            studio-main-scroll.viewport-x = min(0px, studio-main-scroll.visible-width - studio-main-scroll.viewport-width) * clamp(fraction, 0, 1);
+        } else {
+            main-scroll.viewport-x = min(0px, main-scroll.visible-width - main-scroll.viewport-width) * clamp(fraction, 0, 1);
+        }
+    }
     // Test-only: scroll the main view and the settings dialog to their bottom-right corner.
     public function scroll-main-to-end() {
         if Theme.modern-style { studio-main-scroll.viewport-y = min(0px, (Theme.modern-style ? studio-main-scroll.visible-height : main-scroll.visible-height) - (Theme.modern-style ? studio-main-scroll.viewport-height : main-scroll.viewport-height)); } else { main-scroll.viewport-y = min(0px, (Theme.modern-style ? studio-main-scroll.visible-height : main-scroll.visible-height) - (Theme.modern-style ? studio-main-scroll.viewport-height : main-scroll.viewport-height)); }
@@ -5202,7 +5210,11 @@ export component AppWindow inherits Window {
         dragging: audition-height-divider.dragging;
         render-size(w,h) => { root.waveform-resize-requested(w,h); }
         base-height: root.audition-base-height; height-factor: root.audition-height-factor;
-        list-minimum: results-column.min-height;
+        // Keep both extracted fields visible in compact details. The outer
+        // workbench can scroll to the player when the window is too short.
+        list-minimum: max(results-column.min-height,
+            root.short-layout && root.inspector-visible && !root.filters-visible && root.has-selection
+            && root.selected-description != "" && root.selected-source-tags != "" ? 340px * Theme.ui-scale : 0px);
         grip-height: (root.short-layout ? 6px : 10px) * Theme.ui-scale;
         workspace := HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height - parent.dock-height - parent.grip-height; min-height: results-column.min-height; spacing: 0px;
             // Invisible layout children still reserve their fixed width. Collapse

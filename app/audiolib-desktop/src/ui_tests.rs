@@ -880,6 +880,7 @@ pub(crate) fn choose_list_option(ui: &AppWindow, label: &str) {
         .expect("list menu entry");
     let pos = item.absolute_position();
     let size = item.size();
+    assert!(size.width > 0.0 && size.height > 0.0);
     click_at(
         ui,
         slint::LogicalPosition::new(x + pos.x + size.width / 2.0, y + pos.y + size.height / 2.0),

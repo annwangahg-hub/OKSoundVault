@@ -2,6 +2,13 @@
 
 按提交回溯。后续在顶部追加日期、需求、修改、验证、遗留问题及提交链接。
 
+## 2027-01-01 · 1.0.38 发布与首次缓存测速
+
+- [a7cf9fd](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53088404148) 发布成功，桌面复测按本次安排跳过。下载的 Windows x64 ZIP 共 95,975,569 字节，完整性检查通过，SHA256 为 `2dc8ef8ff2c79c8ec888a47e12fcb7bd0a6117d9ffe8fb05b05229051155509c`，与校验文件和更新清单一致。
+- [aa6848e 冷轮](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53096570660) 的 TestWorkspace 用时 41 分 12 秒、Package 用时 27 分 40 秒。TestDesktop 用时 135 分 26 秒，五项失败，Warm 跳过，无加速结论。
+- 使用窗口边界校正菜单坐标，等待参考检索结束后试听，分别检查直接拖入和编辑器批量添加。为紧凑详情留出空间并验证缩放后可横移到推荐词。每轮对照使用同一工作流运行编号隔离缓存。
+- Slint 编译、桌面主测试 Rust 类型检查和 actionlint 通过。待 Windows 全量复测，已发布文件不变。
+
 ## 2027-01-01 · 1.0.38 桌面回归修复
 
 - 基线为 [6ac7ef2 的桌面测试](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/52994226988/job/164084190604)。统一模拟服务器的健康检查和清单版本，独立回应音色状态探测，保留写入身份及顺序检查。

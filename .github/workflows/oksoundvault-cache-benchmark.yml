@@ -8,11 +8,16 @@ on:
 permissions:
   contents: read
 
+# Keep both legs together and isolate new runs from prior PR and benchmark caches.
 jobs:
   cold:
     name: Cold
     uses: ./.github/workflows/oksoundvault-rust-ci.yml
+    with:
+      cache-prefix: benchmark-${{ github.run_id }}
   warm:
     name: Warm
     needs: cold
     uses: ./.github/workflows/oksoundvault-rust-ci.yml
+    with:
+      cache-prefix: benchmark-${{ github.run_id }}

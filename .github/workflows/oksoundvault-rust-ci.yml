@@ -2,6 +2,11 @@ name: OKSoundVault Rust CI
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      cache-prefix:
+        description: Cache namespace shared by the two legs of a benchmark
+        type: string
+        default: v0-rust
   pull_request:
     branches: [main]
     paths:
@@ -46,6 +51,7 @@ jobs:
       - name: Restore Cargo registry and compiled dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: ${{ inputs.cache-prefix || 'v0-rust' }}
           shared-key: oksv-win2022-${{ matrix.task }}-${{ steps.inputs.outputs.llvm }}-${{ hashFiles('.cargo/config.toml', 'tools/prepare-asio.ps1') }}
           cache-workspace-crates: 'false'
           cache-on-failure: 'true'

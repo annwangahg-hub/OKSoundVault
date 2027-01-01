@@ -1,5 +1,5 @@
 # 后续工作
 
-1. 优先排查 [桌面测试](BUGS.md)，以同一代码版本的 Windows、两套测试与发布验证均通过为验收条件。
-2. 正式发布 1.0.38 后再合并 [缓存优化](https://github.com/annwangahg-hub/OKSoundVault/pull/1)。同一合并提交先冷后热跑两轮，确认实际命中和用时。
+1. 核对缓存测速中的[桌面回归](BUGS.md)，包括剩余五项。1.0.38 已发布，不为测速重发。
+2. [缓存优化](https://github.com/annwangahg-hub/OKSoundVault/pull/1) 已合并。下一步核实同一提交、独立运行机的两轮耗时及命中情况。
 3. 另行复核真实声卡播放、生成库拖出与 REAPER 分轨。基于测速区分编译与 UI 执行耗时，再决定优化优先级。

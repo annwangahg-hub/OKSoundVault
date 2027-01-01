@@ -497,21 +497,31 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
             ui.global::<crate::Theme>().set_modern_style(modern);
             ui.global::<crate::Theme>().set_ui_scale(scale);
             settle();
+            ui.invoke_pan_search_strip(0.0);
+            settle();
             let field = ElementHandle::find_by_accessible_label(&ui, "AI 声音描述")
                 .next()
                 .unwrap();
             let submit = ElementHandle::find_by_accessible_label(&ui, "生成 AI 查询建议")
                 .next()
                 .unwrap();
-            let tag = ai_tag_control_in_view(&ui, "快捷搜索：explosion");
             assert!(
                 field.absolute_position().x + field.size().width <= submit.absolute_position().x
             );
+            // At high scale the entire lane can start outside the window.
+            // Pan the workbench before inspecting the inner recommendation.
+            let tag = (0..=10).find_map(|step| {
+                ui.invoke_pan_search_strip(step as f32 / 10.0);
+                settle();
+                ElementHandle::find_by_accessible_label(&ui, "快捷搜索：explosion").next()
+            }).expect("first recommendation must be reachable by panning");
+            assert!(tag.size().width > 0.0);
             assert!(
                 submit.absolute_position().x + submit.size().width <= tag.absolute_position().x,
                 "Generating caption must not overlap the recommendations"
             );
             snapshot_if_requested(&ui, &format!("ai-generating-short-{modern}-{scale}"));
+            ui.invoke_pan_search_strip(0.0);
         }
     }
     ui.global::<crate::Theme>().set_modern_style(false);

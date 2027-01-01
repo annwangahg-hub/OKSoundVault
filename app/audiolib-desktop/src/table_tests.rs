@@ -366,24 +366,9 @@ fn resized_table_cells_follow_headers_during_horizontal_scroll_and_menu_reset() 
     assert_cell_alignment(&ui);
 
     // The column menu restores every width and returns the viewport to the first column.
-    let customize = ElementHandle::find_by_accessible_label(&ui, "List options")
-        .next()
-        .unwrap();
-    click(&ui, midpoint(&customize));
-    settle();
-    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
-    let reset = ElementHandle::find_by_accessible_label(&ui, "Reset column widths")
-        .next()
-        .expect("Reset column widths");
-    assert!(reset.size().width > 0.0 && reset.size().height > 0.0);
-    // Context-menu items report coordinates relative to the child popup.
-    // Use its actual anchor so hover and focus state cannot change the target.
-    let anchor = customize.absolute_position();
-    let item = midpoint(&reset);
-    click(&ui, slint::LogicalPosition::new(
-        anchor.x + item.x,
-        anchor.y + customize.size().height + item.y,
-    ));
+    // The popup can shift left or up at the window edge. Use the same
+    // frame-relative pointer path as the other list option regressions.
+    crate::ui_tests::choose_list_option(&ui, "Reset column widths");
     settle();
     near(ui.get_table_name_width(), 360.0);
     near(ui.get_table_duration_width(), 80.0);
