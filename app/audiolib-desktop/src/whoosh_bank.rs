@@ -93,8 +93,18 @@ fn prefix(origin: &Path, kind: Kind) -> String {
     format!("{}_OKWHOOSH_{}_", if name.is_empty() { "Audio" } else { &name }, kind.label())
 }
 
-pub(super) fn save(root: &Path, origin: &Path, kind: Kind, bus: &Path) -> Result<PathBuf, String> {
-    let audio = audio(bus)?;
+#[cfg(test)]
+fn save(root: &Path, origin: &Path, kind: Kind, bus: &Path) -> Result<PathBuf, String> {
+    collect(root, origin, kind, None, || audio(bus))
+}
+
+pub(super) fn collect(root: &Path, origin: &Path, kind: Kind, cached: Option<&Path>,
+    render: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<PathBuf, String> {
+    // Never substitute the full mix for a missing isolated bus.
+    let audio = match cached.and_then(|p| audio(p).ok()) {
+        Some(bytes) => bytes,
+        None => render()?,
+    };
     let dir = root.join(kind.label());
     let prefix = prefix(origin, kind);
     let key = prefix.to_lowercase();
@@ -122,6 +132,10 @@ pub(super) fn save(root: &Path, origin: &Path, kind: Kind, bus: &Path) -> Result
         if let Err(e) = result {
             let _ = fs::remove_file(&path);
             return Err(e.to_string());
+        }
+        if !matches!(self::audio(&path), Ok(actual) if actual == audio) {
+            let _ = fs::remove_file(&path);
+            return Err(format!("写入后校验失败 · {}", path.display()));
         }
         return Ok(path);
     }
@@ -196,6 +210,15 @@ mod tests {
         fs::write(&rendered, &bytes[..49]).unwrap();
         assert!(save(&dir, &original, Whoosh, &rendered).is_err());
         assert_eq!(list(&dir).unwrap().len(), 7);
+        // Damaged or missing preview: recover once, without saving a mixed bus.
+        let recovered = collect(&dir, &original, Whoosh, Some(&rendered), || Ok(bytes.clone())).unwrap();
+        assert_eq!(audio(&recovered).unwrap(), bytes);
+        assert!(recovered.ends_with("Whoosh/火焰.02_OKWHOOSH_Whoosh_014.wav"));
+        let exact = collect(&dir, &original, Whoosh, Some(&recovered), || panic!("unexpected render")).unwrap();
+        assert_eq!(audio(&exact).unwrap(), bytes);
+        assert!(collect(&dir, &original, Whoosh, Some(&dir.join("missing.wav")), || Err("render".into())).is_err());
+        assert!(collect(&original, &original, Whoosh, Some(&exact), || unreachable!()).is_err());
+        assert_eq!(list(&dir).unwrap().len(), 9);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

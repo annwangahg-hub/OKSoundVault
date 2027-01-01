@@ -1,5 +1,13 @@
 # 当前进度
 
+## 2027-01-01 · 锁定保存修复待 Windows 实测
+
+[1.0.38 发布流程](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53088404148) 已成功，按决定跳过桌面全量复测。下述保存修复尚未发布。
+
+锁定 Whoosh 或 Impact 后，写入并回读核对 WAV 才点亮锁定按钮。预览缺失或损坏时从当前快照重新渲染，成功后清除生成库筛选。
+
+## 历史快照（发布前）
+
 2027-01-01 北京时间归档。此页是快照，使用前请核查远端。
 
 - 正式版为 [v1.0.37](https://github.com/annwangahg-hub/OKSoundVault/releases/tag/v1.0.37)，Windows x64。

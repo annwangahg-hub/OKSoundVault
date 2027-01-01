@@ -77,7 +77,7 @@ enum Done{
 }
 type CancelLayers=Arc<std::sync::atomic::AtomicBool>;
 struct Session{
- bank:browser::Browser,origins:[Option<PathBuf>;2],
+ saving:[Arc<AtomicBool>;2],bank:browser::Browser,origins:[Option<PathBuf>;2],
  takes:[PassSettings;4], previews:[Option<Preview>;4],active:usize,
  stems:Option<Preview>,hit_id:i64,
  quick_view:Option<View>,from_pool:bool,
@@ -639,6 +639,8 @@ impl Session{
  fn clear_quick(&mut self,ui:&AppWindow,library:bool){
   if self.s!=0{self.stop();}
   self.pending=None;self.discard=false;self.refresh=None;
+  // A pending write still owns its audio, but must never lock a replacement source.
+  for flag in &self.saving { flag.store(false, Ordering::Release); }
   self.started=false;self.approved=false;self.stale_export=true;self.export=None;
   self.previews=Default::default();self.stems=None;self.active=0;
   if library{
@@ -726,6 +728,10 @@ impl Session{
    self.export=None;ui.set_pass_ms(0);
    self.run(c,ui,7,0,0);return
   }
+  if matches!(op,20|21|22|27|28|31) && self.saving.iter().enumerate().any(|(i,flag)|
+      (!matches!(op,27|28) || i==(op-27) as usize) && flag.load(Ordering::Acquire)){
+   info(ui,"正在保存声部，请稍候");return
+  }
   if matches!(op,26|27|28){
    if self.pending.is_some(){info(ui,"请等待当前任务完成");return}
    let unlock=op==27&&ui.get_pass_lock_wind()||op==28&&ui.get_pass_lock_hit();
@@ -741,14 +747,18 @@ impl Session{
      };
      // Freeze the actual active take, independent of future parameter, source or tab changes.
      let preview=self.stems.as_ref().map(|(dir,_)|dir.clone());
-     let job=if preview.is_none(){Some(self.quick_job(ui,true))}else{None};
-     browser::save(ui,kind,origin,bus,preview,job);
-     info(ui,format!("已锁定 {}，正在保存到生成库…",kind.label()));
+     // Keep the same take available if a temporary preview was lost.
+     let job=self.quick_job(ui,true);
+     let saving=Arc::new(AtomicBool::new(true));
+     self.saving[(op-27) as usize]=saving.clone();
+     browser::save(ui,kind,origin,bus,preview,job,saving);
+     info(ui,format!("正在保存 {} 到生成库…",kind.label()));
+     return
     }else{
      info(ui,"已解除该声部锁定，生成库中的文件会保留");
     }
-    if op==27{ui.set_pass_lock_wind(!unlock)}else{ui.set_pass_lock_hit(!unlock)}
-    if unlock{self.run(c,ui,32,0,0);}
+    if op==27{ui.set_pass_lock_wind(false)}else{ui.set_pass_lock_hit(false)}
+    self.run(c,ui,32,0,0);
     return
    }
    if x!=0&&(ui.get_pass_motion()==0||ui.get_pass_impact()==0){info(ui,"请在 Hybrid 下独听分层");return}
@@ -937,7 +947,7 @@ impl Session{
  }
 }
 pub(super) fn bind(c:Arc<Controller>,ui:&AppWindow){
- let make_session=||std::cell::RefCell::new(Session{bank:Default::default(),origins:Default::default(),takes:Default::default(),previews:Default::default(),active:0,stems:None,hit_id:0,quick_view:None,from_pool:false,quick_mask:0,impact_dir:None,matching:None,s:0,discard:false,pending:None,cache:None,playing:None,export:None,stale_export:false,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
+ let make_session=||std::cell::RefCell::new(Session{saving:Default::default(),bank:Default::default(),origins:Default::default(),takes:Default::default(),previews:Default::default(),active:0,stems:None,hit_id:0,quick_view:None,from_pool:false,quick_mask:0,impact_dir:None,matching:None,s:0,discard:false,pending:None,cache:None,playing:None,export:None,stale_export:false,ids:[0;8],monitor:0.,approved:false,wait:None,following:false,started:false,refresh:None});
  let session=make_session();let simple=make_session();
  ui.on_who_action(move|op,x,y|{if let Some(ui)=c.ui.upgrade(){let current=if ui.get_who_simple(){&simple}else{&session};if let Ok(mut s)=current.try_borrow_mut(){s.run(&c,&ui,op,x,y)}}});
 }
