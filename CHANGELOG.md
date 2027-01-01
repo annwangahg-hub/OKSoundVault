@@ -4,6 +4,8 @@
 
 从头试听与首搜波形、增量扫描计数、生成库与波形拖出、换源和运动控制、固定搜索栏、REAPER 工程保护。发布状态见 [进度](PROGRESS.md)。
 
+调整空表与有数据表之间的横向滚动范围、详情字段间距，以及搜索设置页的键盘焦点。待 Windows 回归验证。
+
 ## 历史版本摘要
 
 以下按源代码记录整理，下载以 [Releases](https://github.com/annwangahg-hub/OKSoundVault/releases) 为准。

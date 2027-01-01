@@ -44,6 +44,7 @@ slint-build.workspace = true
 winresource = "=0.1.31"
 
 [dev-dependencies]
+audiolib-audio = { path = "../../crates/audiolib-audio", features = ["test-output"] }
 i-slint-backend-testing = { version = "=1.17.1", features = ["renderer-software"] }
 
 

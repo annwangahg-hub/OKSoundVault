@@ -20,6 +20,8 @@ fn source(path: &Path, rate: u32, frames: usize, negative_from: usize) {
 fn output(path: &Path, rate: u32, callback_frames: u32) -> Output {
     Output {
         stream: None,
+        #[cfg(feature = "test-output")]
+        clock: None,
         callback_available: false,
         asio: false,
         realtime: Arc::new(Realtime {

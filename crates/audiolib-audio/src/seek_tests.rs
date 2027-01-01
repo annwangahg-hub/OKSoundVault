@@ -440,6 +440,8 @@ fn seek_through_worker_with_simulated_callbacks(
     push_frames(&realtime, [0.75, -0.5], 1024);
     let output = Output {
         stream: None,
+        #[cfg(feature = "test-output")]
+        clock: None,
         callback_available: true,
         asio: false,
         realtime: realtime.clone(),

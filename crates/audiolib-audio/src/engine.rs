@@ -798,6 +798,8 @@ enum Buffering {
 
 struct Output {
     stream: Option<cpal::Stream>,
+    #[cfg(feature = "test-output")]
+    clock: Option<test_output::Clock>,
     /// Hardware-free control tests can opt into the real callback handshake.
     #[cfg(test)]
     callback_available: bool,
@@ -826,14 +828,14 @@ impl Output {
     fn play_stream(&self) -> Result<()> {
         // Unit tests retain the real decoder/ring/control logic and substitute
         // only the device syscall, without constructing or playing a CPAL stream.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-output"))]
         if self.stream.is_none() {
             return Ok(());
         }
         self.stream().play().map_err(audio_error)
     }
     fn pause_stream(&self) -> Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-output"))]
         if self.stream.is_none() {
             return Ok(());
         }
@@ -1105,6 +1107,8 @@ impl Output {
 impl Drop for Output {
     fn drop(&mut self) {
         self.realtime.running.store(false, Ordering::Release);
+        #[cfg(feature = "test-output")]
+        drop(self.clock.take());
         if self.asio {
             let _guard = ASIO_ACCESS
                 .lock()
@@ -1655,9 +1659,13 @@ impl Worker {
             status.position = position.clamp(start, end);
         }
         let path = status
-            .file_path
+            .file_path.as_ref()
             .ok_or_else(|| Error::Audio("No audio file is loaded".into()))?;
-        let decoder = Decoder::open(&path)?;
+        #[cfg(feature = "test-output")]
+        if self.config.device_id.as_deref() == Some("test:clocked-stereo") {
+            return self.start_test_output(&status, path);
+        }
+        let decoder = Decoder::open(path)?;
         let host = host(self.config.backend)?;
         // CPAL ASIO's iterator owns the driver's strong reference until a Stream exists.
         // Retain it through capability/shim queries and stream creation; a temporary
@@ -1830,6 +1838,8 @@ impl Worker {
         }
         let mut output = Output {
             stream: Some(stream),
+            #[cfg(feature = "test-output")]
+            clock: None,
             #[cfg(test)]
             callback_available: true,
             asio,
@@ -2713,6 +2723,8 @@ mod tests {
         crate::tests::write_wav(path, 1000, 1, 16, 1, &vec![0; 2000], false, false);
         Output {
             stream: None,
+            #[cfg(feature = "test-output")]
+            clock: None,
             callback_available: false,
             asio: false,
             realtime: Arc::new(Realtime {
@@ -4187,3 +4199,7 @@ mod tests {
         assert!(realtime.underruns.load(Ordering::Relaxed) > 0);
     }
 }
+
+#[cfg(feature = "test-output")]
+#[path = "test_output.rs"]
+mod test_output;

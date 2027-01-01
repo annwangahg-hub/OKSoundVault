@@ -54,6 +54,8 @@ if ($TestWorkspace -or $TestDesktop) {
             cargo +stable @desktopArgs -- --test-threads=2
         }
     } else {
+        # Check that the desktop test sink consumes PCM and handles transport transitions.
+        cargo +stable test --locked -p audiolib-audio --features test-output --lib -j 2 -- engine::test_output::clocked_output_advances_pcm_and_preserves_pause_resume --exact
         cargo +stable test --locked -p audiolib-db --features scanner --test scan_regressions -j 2 -- --test-threads=2
         cargo +stable test --workspace --exclude audiolib-desktop --all-targets --locked --no-fail-fast -j 2 -- --test-threads=2
     }

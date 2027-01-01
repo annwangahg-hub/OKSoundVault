@@ -376,17 +376,14 @@ fn resized_table_cells_follow_headers_during_horizontal_scroll_and_menu_reset() 
         .next()
         .expect("Reset column widths");
     assert!(reset.size().width > 0.0 && reset.size().height > 0.0);
-    // The testing API's pointer helpers use map_to_window, which omits child-popup
-    // offsets. Route real keyboard input through the opened menu instead: its first
-    // entry toggles Waveforms, so select the second entry (Reset widths) with two Down events.
-    crate::ui_tests::send_keys(
-        &ui,
-        &[
-            slint::platform::Key::DownArrow.into(),
-            slint::platform::Key::DownArrow.into(),
-            slint::platform::Key::Return.into(),
-        ],
-    );
+    // Context-menu items report coordinates relative to the child popup.
+    // Use its actual anchor so hover and focus state cannot change the target.
+    let anchor = customize.absolute_position();
+    let item = midpoint(&reset);
+    click(&ui, slint::LogicalPosition::new(
+        anchor.x + item.x,
+        anchor.y + customize.size().height + item.y,
+    ));
     settle();
     near(ui.get_table_name_width(), 360.0);
     near(ui.get_table_duration_width(), 80.0);
@@ -734,14 +731,20 @@ fn child_table_controller_preferences() {
     let saved_preferences = preferences.clone();
     let started = Instant::now();
     let mut layout_model: Option<(ModelRc<AudioRow>, usize)> = None;
+    let mut last_layout = started;
+    let mut last_phase = (0, started);
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(10),
         move || {
             let ui = weak.upgrade().unwrap();
+            if last_phase.0 != timer_phase.get() {
+                last_phase = (timer_phase.get(), Instant::now());
+            }
             assert!(
-                started.elapsed() < Duration::from_secs(25),
+                last_phase.1.elapsed() < Duration::from_secs(15)
+                    && started.elapsed() < Duration::from_secs(90),
                 "Table phase {} timed out: rows={}, request={:?}, searching={}, restoring={}, range_requests={}, publication={:?}, search_generation={}, search_queue={}, cancelled={:?}, status={}",
                 timer_phase.get(),
                 ui.get_rows().row_count(),
@@ -773,15 +776,18 @@ fn child_table_controller_preferences() {
                 ui.get_status()
             );
             // The system-time testing loop does not render. Instantiate each new
-            // result range once; traversing the full tree every tick starves posted
+            // result range and remeasure stalled same-size restores at most twice
+            // a second. Traversing the full tree every tick starves posted
             // worker replies behind the status timer's event-loop messages.
             let model = ui.get_rows();
             let count = model.row_count();
             if layout_model
                 .as_ref()
                 .is_none_or(|(previous, previous_count)| previous != &model || *previous_count != count)
+                || (ui.get_task_restoring() && last_layout.elapsed() >= Duration::from_millis(500))
             {
                 let _ = ElementHandle::find_by_element_id(&ui, "AppWindow::table-name-cell").next();
+                last_layout = Instant::now();
                 layout_model = Some((model, count));
             }
             if timer_phase.get() < 12

@@ -1454,6 +1454,14 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
             ui.set_sidebar_index_prompt("".into());
             ui.set_index_all_warning(false);
             paint();
+            // The index controls can be below the fold in the options drawer.
+            let drawer = ElementHandle::find_by_element_id(&ui, "TimbrePanel::options-scroll")
+                .next().expect("index options viewport");
+            let settings = ElementHandle::find_by_accessible_label(&ui, "索引设置")
+                .next().expect("index settings action");
+            let center = drawer.absolute_position().y + drawer.size().height / 2.0;
+            drawer.scroll(0.0, center - settings.absolute_position().y - settings.size().height / 2.0);
+            paint();
             click_label(&ui, "索引设置");
             assert!(ui.get_settings_visible());
             assert_eq!(ui.get_settings_page(), 2);
@@ -1594,7 +1602,9 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
                 .collect::<Vec<_>>()
         };
         let tinted = [0, 1, 2, 3].map(preview);
-        // The tab keeps the sidebars and player interactive, without moving the underlying list.
+        // Use the same tree on both tabs to isolate repainting from the change
+        // in model length. The controller separately restores different trees.
+        ui.set_timbre_folders(ui.get_folders());
         let window = ui.as_weak();
         ui.on_timbre_action(move |action, _| match action {
             0 => window.unwrap().set_timbre_visible(true),
@@ -2936,6 +2946,9 @@ fn library_menu_modal_blocks_background_audition_and_wraps_dynamic_keyboard_cont
         let library_actions = Rc::new(RefCell::new(Vec::new()));
         let observed = library_actions.clone();
         ui.on_library_action(move |action| observed.borrow_mut().push(action));
+        let index_actions = Rc::new(RefCell::new(Vec::new()));
+        let observed = index_actions.clone();
+        ui.on_index_management(move |action| observed.borrow_mut().push(action));
         click_menu_item(&ui, menu, manage);
         library_actions.borrow_mut().clear();
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
@@ -2947,11 +2960,11 @@ fn library_menu_modal_blocks_background_audition_and_wraps_dynamic_keyboard_cont
             ],
         );
         send_keys(&ui, &[slint::platform::Key::Return.into()]);
-        assert_eq!(
-            &*library_actions.borrow(),
-            &[13],
-            "Reverse Tab reaches the last enabled control on Scan & roots"
-        );
+        assert_eq!(&*index_actions.borrow(), &[0], "Reverse Tab reaches index refresh");
+        assert!(library_actions.borrow().is_empty());
+        send_keys(&ui, &[slint::platform::Key::Shift.into(), slint::platform::Key::Tab.into()]);
+        send_keys(&ui, &[slint::platform::Key::Return.into()]);
+        assert_eq!(&*library_actions.borrow(), &[13], "Previous control changes database location");
         assert!(calls.borrow().is_empty());
         // The expanded maintenance report is the final focusable child; returning
         // forward from there must wrap to Close instead of the background.
@@ -5542,13 +5555,6 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
             .next()
             .is_none()
     );
-    for label in ["+  Source Metadata / SMED", "File path"] {
-        assert!(
-            ElementHandle::find_by_accessible_label(&ui, label)
-                .next()
-                .is_some()
-        );
-    }
     click_label(&ui, "Add to favorite label");
     assert_eq!(ui.get_theme_stage(), 1);
     assert!(!ui.get_metadata_dirty());
@@ -5566,6 +5572,13 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
         delta_x: 0.0,
         delta_y: -5000.0,
     });
+    for label in ["+  Source Metadata / SMED", "File path"] {
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some(), "missing {label}"
+        );
+    }
     click_label(&ui, "+  Notes");
     assert!(ui.get_notes_visible());
     ui.window().dispatch_event(WindowEvent::PointerScrolled {

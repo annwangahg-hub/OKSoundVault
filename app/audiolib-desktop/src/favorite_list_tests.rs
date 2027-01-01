@@ -493,6 +493,14 @@ fn row_star_opens_the_design_theme_picker_in_both_layouts() {
 fn click_favorite(ui: &AppWindow, label: &str) {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle};
     use slint::platform::PointerEventButton;
+    // Narrow sidebars use two lines per favorite. Scroll the actual tree
+    // before targeting either the label or its independent copy button.
+    if (label.starts_with("Open favorite label ") || label.starts_with("Copy CLI command "))
+        && let Some(tree) = ElementHandle::find_by_element_id(ui, "DesignThemePanel::theme-list").next()
+    {
+        tree.scroll(0.0, if label.ends_with("Default") { 10000.0 } else { -10000.0 });
+        ui.window().take_snapshot().unwrap();
+    }
     let buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_role() == Some(AccessibleRole::Button))
         .filter(|element| element.size().width > 0.0 && element.size().height > 0.0)

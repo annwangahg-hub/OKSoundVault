@@ -974,6 +974,7 @@ fn child_delayed_ipc_reload_play_is_cancelled_by_stop() {
     let mut config = configuration(&root.join("preferences"));
     config.paths.database = provider.database_path().into();
     let playback = PlaybackConfig {
+        device_id: Some("test:clocked-stereo".into()),
         volume: 0.0,
         ..Default::default()
     };

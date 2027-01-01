@@ -79,7 +79,7 @@ fn child_pending_sync_publication() {
         respond(
             &mut health,
             "200 OK",
-            &serde_json::json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}).to_string(),
+            &serde_json::json!({"status":"ok","version":audiolib_core::compatibility::compatibility_manifest().application_version}).to_string(),
         );
         let mut capabilities = accept(&listener);
         assert!(request(&mut capabilities).starts_with("GET /api/v1/capabilities "));

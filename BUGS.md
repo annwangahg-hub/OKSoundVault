@@ -1,5 +1,7 @@
 # 待查问题
 
+2027-01-01 候选修复待复测。已复现 1 kHz 合成样本等待响度确认，确认后得到预期的第 200 至 600 帧选段和无效设备错误。复测时重点核对远程模拟服务、无设备播放、表格第 10 阶段、窄窗口和缩放布局。以下数字仍是上一轮基线。
+
 [旧运行](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/52974516914) 的 31 项桌面失败中，5 项已通过，26 项仍失败。[6ac7ef2 复测](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/52994226988) 于 2027-01-01 另有 1 项相对上一轮新出现的失败，共 27 项。优先复现 `controller::table_tests::table_controller_restores_full_library_sort_and_flushes_latest_layout`，检查排序恢复和布局写入时序，原因尚未确认。下表保留历史排查线索。
 
 | 范围 | 现象与检查 |

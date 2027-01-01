@@ -23,15 +23,35 @@ fn live_scale_changes_refresh_compact_details_and_pane_budgets_without_resize() 
         } else {
             "AppWindow::source-description"
         };
+        // Slint omits fully clipped descendants from the testing tree. Bring
+        // the field into view again after each live change in the scale.
+        let description_height = || {
+            let viewport = if modern {
+                "AppWindow::studio-inspector-scroll"
+            } else {
+                "AppWindow::inspector-scroll"
+            };
+            let scroll = element(&ui, viewport);
+            scroll.scroll(0.0, 10_000.0);
+            settle();
+            for _ in 0..12 {
+                if let Some(field) = ElementHandle::find_by_element_id(&ui, description).next() {
+                    return field.size().height;
+                }
+                scroll.scroll(0.0, -scroll.size().height / 2.0);
+                settle();
+            }
+            panic!("Missing {description} in theme {theme}");
+        };
         near(
-            element(&ui, description).size().height,
+            description_height(),
             if modern { 72.0 } else { 96.0 },
         );
 
         // Change only Appearance; the OS window does not emit a resize event.
         ui.global::<crate::Theme>().set_ui_scale(1.25);
         settle();
-        near(element(&ui, description).size().height, 56.0 * 1.25);
+        near(description_height(), 56.0 * 1.25);
         let content_width: f32 = 1440.0 - if modern { 8.0 } else { 32.0 } * 1.25;
         let pane_budget = content_width - (520.0 + 24.0) * 1.25;
         near(
@@ -47,7 +67,7 @@ fn live_scale_changes_refresh_compact_details_and_pane_budgets_without_resize() 
         ui.global::<crate::Theme>().set_ui_scale(1.0);
         settle();
         near(
-            element(&ui, description).size().height,
+            description_height(),
             if modern { 72.0 } else { 96.0 },
         );
         ui.hide().unwrap();

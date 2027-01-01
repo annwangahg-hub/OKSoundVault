@@ -421,7 +421,7 @@ export component TimbrePanel inherits Rectangle {
             background: Theme.trough; border-radius: 4px * Theme.ui-scale;
             height: min(max(88px * Theme.ui-scale, root.height * (root.drawer == 2 && !root.compact ? 0.46 : 0.35)), options.preferred-height);
             clip: true;
-            ScrollView {
+            options-scroll := ScrollView {
                 viewport-width: self.visible-width;
                 viewport-height: options.preferred-height;
                 options := VerticalLayout {

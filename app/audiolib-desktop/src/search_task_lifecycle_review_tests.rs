@@ -259,7 +259,7 @@ fn returning_to_the_loaded_sound_preserves_pause_resume_generation_and_session()
 #[test]
 #[ignore = "isolated muted real-engine task pause/resume helper"]
 fn child_loaded_playback() {
-    let fixture = fixture();
+    let fixture = fixture_with_output(Some("test:clocked-stereo".into()));
     let controller = &fixture.controller;
     let ui = &fixture.ui;
     let sound = add_sustained_sound(&fixture);

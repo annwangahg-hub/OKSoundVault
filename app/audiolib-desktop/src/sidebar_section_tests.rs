@@ -147,8 +147,11 @@ fn library_row_keeps_the_thumbnail_name_and_count_on_one_line() {
         ));
         ui.set_albums(ModelRc::new(VecModel::from(albums)));
         ui.set_library_sidebar_page(2);
-        settle();
-        let item = |id| ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+        }
+        let item = |id| ElementHandle::find_by_element_id(&ui, id).next()
+            .unwrap_or_else(|| panic!("missing {id} in modern={modern}"));
         let cover = item("LibraryListRow::thumbnail");
         let name = item("LibraryListRow::library-name");
         let count = item("LibraryListRow::match-count");
@@ -249,7 +252,9 @@ fn selected_library_row_stays_clear_of_the_hovered_scrollbar() {
             )));
             let weak = ui.as_weak();
             ui.on_album_selected(move |id| weak.unwrap().set_album_filter_id(id));
-            settle();
+            for _ in 0..3 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+            }
 
             let list = ElementHandle::find_by_element_id(&ui, list_id)
                 .next()

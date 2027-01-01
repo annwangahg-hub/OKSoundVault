@@ -503,7 +503,7 @@ impl SnapshotServer {
                 let path = request.split_whitespace().nth(1).unwrap();
                 match path {
                     "/api/v1/health" => {
-                        respond(&mut socket, "200 OK", &serde_json::json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}).to_string())
+                        respond(&mut socket, "200 OK", &serde_json::json!({"status":"ok","version":audiolib_core::compatibility::compatibility_manifest().application_version}).to_string())
                     }
                     "/api/v1/capabilities" => respond(&mut socket, "200 OK", &serde_json::json!({"compatibility":audiolib_core::compatibility::compatibility_manifest()}).to_string()),
                     "/api/v1/library" => respond(

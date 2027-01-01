@@ -150,7 +150,9 @@ impl Drop for Fixture {
     }
 }
 
+#[track_caller]
 fn wait_for(ui: &AppWindow, ready: impl Fn() -> bool + 'static) {
+    let caller = std::panic::Location::caller();
     let started = Instant::now();
     let completed = std::rc::Rc::new(std::cell::Cell::new(false));
     let observed = completed.clone();
@@ -163,9 +165,15 @@ fn wait_for(ui: &AppWindow, ready: impl Fn() -> bool + 'static) {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            // The synthetic 1 kHz WAV may require explicit loudness consent.
+            // Exercise the Windows dialog callback on this muted, invalid route.
+            #[cfg(windows)]
+            if ui.get_loud_ticket() != 0 && !ui.get_loud_message().is_empty() {
+                ui.invoke_loud_decision(ui.get_loud_ticket(), true);
+            }
             assert!(
                 started.elapsed() < Duration::from_secs(12),
-                "selection timed out: {}",
+                "selection timed out at {caller}: {}",
                 ui.get_status()
             );
             if ready() && !observed.replace(true) {
@@ -1577,6 +1585,9 @@ fn child_assisted_timbre() {
     f.ui.set_timbre_keyword("water".into());
     f.ui.invoke_timbre_action(30, 2);
     f.ui.invoke_timbre_drop(dir.join("tone.wav").display().to_string().into());
+    // A drop starts a search. Editing references is disabled until it completes.
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
     f.ui.invoke_timbre_action(2, 0);
     assert!(f.ui.get_reference_dialog());
     for name in ["a.wav", "b.wav", "a.wav"] {

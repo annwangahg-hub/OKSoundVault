@@ -2942,8 +2942,8 @@ export component AppWindow inherits Window {
     out property <length> settings-content-top: settings-scroll.absolute-position.y;
     out property <length> settings-content-bottom: settings-scroll.absolute-position.y + settings-scroll.height;
     out property <length> settings-page-bottom: root.settings-page == 0 ? audio-page.absolute-position.y + audio-page.height : root.settings-page == 1 ? appearance-page.absolute-position.y + appearance-page.height : root.settings-page == 2 ? search-settings-page.absolute-position.y + search-settings-page.height : root.settings-page == 3 ? sync-settings-page.absolute-position.y + sync-settings-page.height : cache-settings-page.absolute-position.y + cache-settings-page.height;
-    out property <bool> settings-hidden-page-focused: (root.settings-page != 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page != 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page != 2 && (search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page != 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page != 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus));
-    out property <bool> settings-visible-page-focused: (root.settings-page == 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page == 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page == 2 && (search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page == 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page == 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus)) || settings-nav-general.has-focus || settings-nav-search.has-focus || settings-nav-audio.has-focus || settings-nav-sync.has-focus || settings-nav-cache.has-focus || settings-title-close.has-focus || appearance-close.has-focus || settings-footer-apply.has-focus || settings-close-return.has-focus;
+    out property <bool> settings-hidden-page-focused: (root.settings-page != 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page != 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page != 2 && (search-index-toggle.has-focus || search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page != 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page != 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus));
+    out property <bool> settings-visible-page-focused: (root.settings-page == 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page == 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page == 2 && (search-index-toggle.has-focus || search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page == 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page == 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus)) || settings-nav-general.has-focus || settings-nav-search.has-focus || settings-nav-audio.has-focus || settings-nav-sync.has-focus || settings-nav-cache.has-focus || settings-title-close.has-focus || appearance-close.has-focus || settings-footer-apply.has-focus || settings-close-return.has-focus;
     // Test-only: scroll the main view and the settings dialog to their bottom-right corner.
     public function scroll-main-to-end() {
         if Theme.modern-style { studio-main-scroll.viewport-y = min(0px, (Theme.modern-style ? studio-main-scroll.visible-height : main-scroll.visible-height) - (Theme.modern-style ? studio-main-scroll.viewport-height : main-scroll.viewport-height)); } else { main-scroll.viewport-y = min(0px, (Theme.modern-style ? studio-main-scroll.visible-height : main-scroll.visible-height) - (Theme.modern-style ? studio-main-scroll.viewport-height : main-scroll.viewport-height)); }
@@ -2955,7 +2955,10 @@ export component AppWindow inherits Window {
     public function focus-settings-first() {
         if root.settings-close-confirm { settings-close-return.focus(); }
         else if root.settings-page == 1 { appearance-first.focus(); }
-        else if root.settings-page == 2 { search-settings-first.focus(); }
+        else if root.settings-page == 2 {
+            if search-index-toggle.enabled { search-index-toggle.focus(); }
+            else { search-settings-first.focus(); }
+        }
         else if root.settings-page == 3 { sync-settings-first.focus(); }
         else if root.settings-page == 4 { cache-settings-first.focus(); }
         else { settings-first.focus(); }
@@ -5640,6 +5643,8 @@ export component AppWindow inherits Window {
                                     }
                                     result-hit := ResultRowHit {
                                         scroll-event(e) => {
+                                            // Do not move the source row while native drag owns the pointer.
+                                            if self.pressed { return accept; }
                                             if e.delta-y == 0px || abs(e.delta-x) > abs(e.delta-y) {return reject;}
                                             root.scroll-sounds(e.delta-y);
                                             return accept;
@@ -5682,6 +5687,8 @@ export component AppWindow inherits Window {
                                 wheel(d) => {root.scroll-sounds(d);}
                             }
                             empty-result-list := ScrollView {
+                                // Match the populated list's reserved scrollbar gutter.
+                                x: 0px; width: max(0px, parent.width - 16px);
                                 visible: root.table-empty;
                                 viewport-width: root.table-content-size;
                                 viewport-height: self.visible-height;
@@ -5925,7 +5932,7 @@ export component AppWindow inherits Window {
                             if root.selected-description != "": VerticalLayout { spacing: 4px * Theme.ui-scale;
                                 Label { text-module: 3; height: 16px * Theme.ui-scale; text: root.chinese ? "描述" : "DESCRIPTION"; font-size: Theme.font(10); }
                                 source-description := TextEdit {
-                                    height: root.short-layout ? 56px * Theme.ui-scale : 96px * Theme.ui-scale;
+                                    height: (root.short-layout ? 56px : root.selected-source-tags != "" ? 80px : 96px) * Theme.ui-scale;
                                     accessible-label: root.chinese ? "源文件描述" : "Source description";
                                     read-only: true; text: root.selected-description;
                                     property <string> displayed-id: root.selected-id;
@@ -6105,7 +6112,9 @@ export component AppWindow inherits Window {
         dragging: studio-audition-height-divider.dragging;
         render-size(w,h) => { root.waveform-resize-requested(w,h); }
         base-height: root.audition-base-height; height-factor: root.audition-height-factor;
-        list-minimum: studio-results-column.min-height;
+        // The Studio sidebar stacks its navigation controls above the list.
+        // Leave space for the album toolbar and two rows on short windows.
+        list-minimum: max(studio-results-column.min-height, root.sidebar-visible && root.library-sidebar-page != 0 ? 420px * Theme.ui-scale : 0px);
         grip-height: (Theme.modern-player ? 11px : 6px) * Theme.ui-scale;
         studio-workspace := HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height - parent.dock-height - parent.grip-height; min-height: studio-results-column.min-height; spacing: 0px;
             studio-library-sidebar := Rectangle { visible: root.sidebar-visible; width: root.sidebar-visible ? root.sidebar-width : 0px; background: Theme.library-surface; border-radius: 3px * Theme.ui-scale; clip: true;
@@ -6590,6 +6599,8 @@ export component AppWindow inherits Window {
 
                                     studio-result-hit := ResultRowHit {
                                         scroll-event(e) => {
+                                            // Do not move the source row while native drag owns the pointer.
+                                            if self.pressed { return accept; }
                                             if e.delta-y == 0px || abs(e.delta-x) > abs(e.delta-y) {return reject;}
                                             root.scroll-sounds(e.delta-y);
                                             return accept;
@@ -6640,6 +6651,8 @@ export component AppWindow inherits Window {
                                 wheel(d) => {root.scroll-sounds(d);}
                             }
                             studio-empty-result-list := ScrollView {
+                                // Match the populated list's reserved scrollbar gutter.
+                                x: 0px; width: max(0px, parent.width - 16px);
                                 visible: root.table-empty;
                                 viewport-width: root.table-content-size;
                                 viewport-height: self.visible-height;
@@ -8229,7 +8242,7 @@ Text {height:18px;text:root.pchain=="" ? "VST3  ·  选择可信的 REAPER .RfxC
                                                 title: root.chinese ? "音色特征索引" : "Timbre indexing";
                                                 badge: root.chinese ? "可选" : "Optional";
                                             }
-                                            CheckBox {
+                                            search-index-toggle := CheckBox {
                                                 text-module: 5; wrap: true;
                                                 text: root.chinese ? "允许右键管理目录和音效库的音色索引" : "Manage timbre indexing from folder and library context menus";
                                                 checked <=> root.sidebar-index-enabled;

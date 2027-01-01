@@ -174,7 +174,7 @@ fn folder_breadcrumbs_resize_and_navigate_collapsed_ancestors() {
 
     init_software_backend();
     let names = [
-        "FX",
+        "SFX", // Distinct from the always-visible FX rack button.
         "Bluezone Corporation — Advanced Minimal Techno",
         "音效素材_Long_Production_Directory",
         "Bluezone_Corporation_Cinematic_Collection",

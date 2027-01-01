@@ -121,6 +121,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_output(None)
+}
+
+fn fixture_with_output(device_id: Option<String>) -> Fixture {
     i_slint_backend_testing::init_integration_test_with_system_time();
     let root =
         PathBuf::from(std::env::var_os(ROOT_ENV).expect("isolated parent supplies the root"));
@@ -153,6 +157,7 @@ fn fixture() -> Fixture {
     let preferences = root.join("preferences");
     std::fs::create_dir_all(&preferences).unwrap();
     let playback = PlaybackConfig {
+        device_id,
         volume: 0.0,
         ..Default::default()
     };

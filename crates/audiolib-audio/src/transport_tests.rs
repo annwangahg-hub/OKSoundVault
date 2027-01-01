@@ -129,6 +129,8 @@ fn playing_worker(path: &Path) -> Worker {
     write_source(path, false);
     let mut output = Output {
         stream: None,
+        #[cfg(feature = "test-output")]
+        clock: None,
         callback_available: true,
         asio: false,
         realtime: Arc::new(Realtime {

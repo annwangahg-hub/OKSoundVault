@@ -503,9 +503,7 @@ fn ai_panel_actions_and_provider_view_are_renderable() {
             let submit = ElementHandle::find_by_accessible_label(&ui, "生成 AI 查询建议")
                 .next()
                 .unwrap();
-            let tag = ElementHandle::find_by_accessible_label(&ui, "快捷搜索：explosion")
-                .next()
-                .unwrap();
+            let tag = ai_tag_control_in_view(&ui, "快捷搜索：explosion");
             assert!(
                 field.absolute_position().x + field.size().width <= submit.absolute_position().x
             );

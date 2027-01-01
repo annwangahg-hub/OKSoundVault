@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+test-output = ["playback"]
 default = ["playback"]
 # Audio output (device I/O + audition time-stretch). Headless users (the server) opt out.
 playback = ["dep:cpal", "dep:soundtouch-ffi"]
