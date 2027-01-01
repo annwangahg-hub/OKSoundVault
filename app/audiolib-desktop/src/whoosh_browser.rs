@@ -2,34 +2,37 @@
 // browsed without replacing the selected asset, the active take or its stems.
 use super::*;
 
-fn root() -> Result<PathBuf, String> {
-    Ok(base()?.join("Library"))
-}
-
-pub(super) fn save(ui: &AppWindow, kind: bank::Kind, origin: PathBuf, bus: &'static str,
-                   preview: Option<Arc<tempfile::TempDir>>, job: Option<Snapshot>) {
+pub(super) fn save(ui: &AppWindow, database: PathBuf, kind: bank::Kind, origin: PathBuf, bus: &'static str,
+                   preview: Option<Arc<tempfile::TempDir>>, job: Snapshot, saving: Arc<AtomicBool>) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let result = (|| -> Result<PathBuf, String> {
-            let tmp = match preview {
-                Some(dir) => dir,
-                None => {
-                    let dir = Arc::new(tempfile::tempdir().map_err(|e| e.to_string())?);
-                    let job = job.filter(|j| j.0 != 0).ok_or("无法读取锁定的声部")?;
-                    if job.render(dir.path()) != 1 { return Err("无法渲染锁定的声部".into()); }
-                    dir
-                }
-            };
-            bank::save(&root()?, &origin, kind, &tmp.path().join(bus))
+            let dir = bank::library_root(&database)?;
+            let cached = preview.as_ref().map(|d| d.path().join(bus));
+            bank::collect(&dir, &origin, kind, cached.as_deref(), || {
+                if job.0 == 0 { return Err("无法读取锁定的声部".into()); }
+                let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+                if job.render(tmp.path()) != 1 { return Err("无法渲染锁定的声部".into()); }
+                bank::audio(&tmp.path().join(bus)).map_err(|e| format!("{bus} · {e}"))
+            })
         })();
         // A change of selection must not cancel a lock the user already made.
         post(weak, move |ui| {
+            let active = saving.swap(false, Ordering::AcqRel);
             let message = match result {
                 Ok(path) => {
+                    if active {
+                        match kind {
+                            bank::Kind::Whoosh => ui.set_pass_lock_wind(true),
+                            bank::Kind::Impact => ui.set_pass_lock_hit(true),
+                        }
+                    }
+                    ui.set_pass_query("".into());
+                    ui.set_pass_kind(0);
                     if ui.get_pass_bank() { ui.invoke_who_action(33, 1, 0); }
-                    format!("已存入生成库 · {}", path.file_name().unwrap_or_default().to_string_lossy())
+                    format!("已存入生成库 · {}", path.display())
                 }
-                Err(e) => format!("{} 未保存，请解锁后重新锁定以重试 · {e}", kind.label()),
+                Err(e) => format!("{} 未保存，请再次点击锁定重试 · {e}", kind.label()),
             };
             if ui.get_who_visible() && ui.get_who_simple() { info(&ui, message); }
             else { ui.set_status(message.into()); }
@@ -57,6 +60,7 @@ pub(super) struct Browser {
     loaded: std::ops::Range<usize>,
     seek: i32,
     pub open: bool,
+    database: PathBuf,
     files: Vec<bank::Entry>,
     rows: Vec<usize>,
     loading: Option<Receiver<Result<Vec<bank::Entry>, String>>>,
@@ -214,6 +218,15 @@ impl Browser {
 
     pub fn handle(&mut self, c: &Arc<Controller>, ui: &AppWindow, op: i32, x: i32, y: i32) {
         if !ui.get_pass_bank() { return; }
+        let provider = c.provider();
+        let database = provider.database_path();
+        // Never let a stale row play or drag from a previous library.
+        if self.open && database != self.database.as_path() {
+            self.clear(ui);
+            self.handle(c, ui, 33, 1, 0);
+            return;
+        }
+        if op == 32 { return; }
         match op {
             11 => self.poll(ui),
             33 => {
@@ -221,16 +234,18 @@ impl Browser {
                 self.confirm = None;
                 if !self.open || x == 1 {
                     self.open = true;
+                    self.database = database.to_owned();
+                    let root = bank::library_root(database);
                     self.waves = None;
                     let (tx, rx) = mpsc::channel();
                     self.loading = Some(rx);
                     info(ui, "正在读取生成库…");
                     std::thread::spawn(move || {
-                        let _ = tx.send(root().and_then(|dir| bank::list(&dir).map_err(|e| e.to_string())));
+                        let _ = tx.send(root.and_then(|dir| bank::list(&dir).map_err(|e| e.to_string())));
                     });
                 } else { self.visible.0 = 0; self.filter(ui); }
             }
-            34 => match root().and_then(|dir| std::fs::create_dir_all(&dir).map(|_| dir).map_err(|e| e.to_string())) {
+            34 => match bank::library_root(database).and_then(|dir| std::fs::create_dir_all(&dir).map(|_| dir).map_err(|e| e.to_string())) {
                 Ok(dir) => c.open_explorer(dir.to_string_lossy().into_owned(), false),
                 Err(e) => info(ui, format!("无法打开生成库 · {e}")),
             }

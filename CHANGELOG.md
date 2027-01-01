@@ -1,6 +1,12 @@
 # 版本变化
 
-## 未发布 · 1.0.38
+## 未发布
+
+锁定生成的 WAV 跟随当前音效库数据库保存。默认 library.db 旁使用 OKWhoosh 文件夹，其他数据库使用「数据库文件名.OKWhoosh」，下面分 Whoosh 和 Impact。生成库的「打开文件夹」可直达新位置。旧文件保留在 %LOCALAPPDATA%\\AudioLibEdits\\Whoosh\\Library，不会自动搬移或混入新库。
+
+锁定 Whoosh 或 Impact 后，写入并回读核对 WAV 才点亮锁定按钮。预览缺失或损坏时从当前快照重新渲染，成功后清除生成库筛选。
+
+## 1.0.38
 
 从头试听与首搜波形、增量扫描计数、生成库与波形拖出、换源和运动控制、固定搜索栏、REAPER 工程保护。发布状态见 [进度](PROGRESS.md)。
 

@@ -1,6 +1,20 @@
 // Only the rendered bus is collected. Original assets and REAPER projects stay separate.
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, time::SystemTime};
 
+// Keep banks separate even when multiple library databases live in one folder.
+pub(super) fn library_root(database: &Path) -> Result<PathBuf, String> {
+    let parent = database.parent().filter(|p| p.is_absolute())
+        .ok_or("无法确定当前音效库的目录")?;
+    let file = database.file_name().ok_or("缺少音效库文件名")?;
+    let mut name = file.to_os_string();
+    if file.eq_ignore_ascii_case("library.db") {
+        name = "OKWhoosh".into();
+    } else {
+        name.push(".OKWhoosh");
+    }
+    Ok(parent.join(name))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Kind { Whoosh, Impact }
 
@@ -93,8 +107,18 @@ fn prefix(origin: &Path, kind: Kind) -> String {
     format!("{}_OKWHOOSH_{}_", if name.is_empty() { "Audio" } else { &name }, kind.label())
 }
 
-pub(super) fn save(root: &Path, origin: &Path, kind: Kind, bus: &Path) -> Result<PathBuf, String> {
-    let audio = audio(bus)?;
+#[cfg(test)]
+fn save(root: &Path, origin: &Path, kind: Kind, bus: &Path) -> Result<PathBuf, String> {
+    collect(root, origin, kind, None, || audio(bus))
+}
+
+pub(super) fn collect(root: &Path, origin: &Path, kind: Kind, cached: Option<&Path>,
+    render: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<PathBuf, String> {
+    // Never substitute the full mix for a missing isolated bus.
+    let audio = match cached.and_then(|p| audio(p).ok()) {
+        Some(bytes) => bytes,
+        None => render()?,
+    };
     let dir = root.join(kind.label());
     let prefix = prefix(origin, kind);
     let key = prefix.to_lowercase();
@@ -123,6 +147,10 @@ pub(super) fn save(root: &Path, origin: &Path, kind: Kind, bus: &Path) -> Result
             let _ = fs::remove_file(&path);
             return Err(e.to_string());
         }
+        if !matches!(self::audio(&path), Ok(actual) if actual == audio) {
+            let _ = fs::remove_file(&path);
+            return Err(format!("写入后校验失败 · {}", path.display()));
+        }
         return Ok(path);
     }
 }
@@ -131,6 +159,18 @@ pub(super) fn save(root: &Path, origin: &Path, kind: Kind, bus: &Path) -> Result
 mod tests {
     use super::*;
     use Kind::{Impact, Whoosh};
+
+    #[test]
+    fn banks_follow_database_location_and_do_not_overlap() {
+        let parent = std::env::temp_dir().join("素材库 01");
+        let first = library_root(&parent.join("library.db")).unwrap();
+        assert_eq!(first, parent.join("OKWhoosh"));
+        let other = library_root(&parent.join("火焰.db")).unwrap();
+        assert_ne!(other, first);
+        assert_eq!(other, parent.join("火焰.db.OKWhoosh"));
+        assert_ne!(first, library_root(&parent.join("B/library.db")).unwrap());
+        assert!(library_root(Path::new("library.db")).is_err());
+    }
 
     #[test]
     fn seek_is_frame_aligned_and_bounded() {
@@ -196,6 +236,15 @@ mod tests {
         fs::write(&rendered, &bytes[..49]).unwrap();
         assert!(save(&dir, &original, Whoosh, &rendered).is_err());
         assert_eq!(list(&dir).unwrap().len(), 7);
+        // Damaged or missing preview: recover once, without saving a mixed bus.
+        let recovered = collect(&dir, &original, Whoosh, Some(&rendered), || Ok(bytes.clone())).unwrap();
+        assert_eq!(audio(&recovered).unwrap(), bytes);
+        assert!(recovered.ends_with("Whoosh/火焰.02_OKWHOOSH_Whoosh_014.wav"));
+        let exact = collect(&dir, &original, Whoosh, Some(&recovered), || panic!("unexpected render")).unwrap();
+        assert_eq!(audio(&exact).unwrap(), bytes);
+        assert!(collect(&dir, &original, Whoosh, Some(&dir.join("missing.wav")), || Err("render".into())).is_err());
+        assert!(collect(&original, &original, Whoosh, Some(&exact), || unreachable!()).is_err());
+        assert_eq!(list(&dir).unwrap().len(), 9);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
