@@ -2,6 +2,11 @@
 
 按提交回溯。后续在顶部追加日期、需求、修改、验证、遗留问题及提交链接。
 
+## 2027-01-02 · Windows 缓存验证完成（北京时间）
+
+- [a7348ac](https://github.com/annwangahg-hub/OKSoundVault/commit/a7348ac457ab9343fee0eac6088d264343cdff24) 的 Windows [双轮测速](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53134195534)全部通过。桌面主测试两轮均为 797 通过、0 失败、268 忽略。三项冷轮均未命中并保存缓存，热轮全部命中。打包从 29 分 35 秒降至 17 分 32 秒，整轮从 117 分 42 秒增至 134 分 28 秒。单次对照未见整体提速。工作区测试从 39 分 28 秒增至 45 分 51 秒，桌面测试从 117 分 42 秒增至 134 分 27 秒。整轮按最早开始到最晚结束计算。后续分开跟踪编译与测试执行耗时。测速未覆盖 [V18 提交 c613421](https://github.com/annwangahg-hub/OKSoundVault/commit/c6134215687998272f969ad509cd67c4c8cf30cf)，仍需 Windows 验证。
+- 另核对 1 月 1 日的独立分支。[草稿 PR #2](https://github.com/annwangahg-hub/OKSoundVault/pull/2) 尚未合并。[ffd6272 的 Windows 检查](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53100135725)中，工作区测试和打包通过，桌面主测试 793 通过、5 失败、268 忽略。需在该分支复核失败项和锁定后的 WAV 保存及生成库刷新。
+
 ## 2027-01-01 · OKWhoosh Impact V18（未发布）
 
 - 在 [a7348ac](https://github.com/annwangahg-hub/OKSoundVault/commit/a7348ac457ab9343fee0eac6088d264343cdff24) 基础上，为快捷 Impact 和自动 Hybrid 接入同源降八度、持续窄峰抑制、五段爆发包络与反复弹响控制。根据原声频谱与高频衰减调整材质。见 [实现记录](https://github.com/annwangahg-hub/OKSoundVault/commits/main/app/audiolib-desktop/whoosh/impact_burst.hpp)。

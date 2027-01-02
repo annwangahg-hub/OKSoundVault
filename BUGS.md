@@ -1,5 +1,11 @@
 # 待查问题
 
+[草稿 PR #2](https://github.com/annwangahg-hub/OKSoundVault/pull/2) 尚未合并。[ffd6272 的 Windows 检查](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53100135725)中，工作区测试和打包通过，桌面主测试 793 通过、5 失败、268 忽略。需在该分支复核失败项和锁定后的 WAV 保存及生成库刷新。
+
+## 2027-01-02 · 主线桌面回归已通过（北京时间）
+
+[a7348ac](https://github.com/annwangahg-hub/OKSoundVault/commit/a7348ac457ab9343fee0eac6088d264343cdff24) 对齐 AI 面板的自动搜索、提示词与当前搜索文案后，[双轮测速](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53134195534)中的两次 Windows 桌面主测试均为 797 通过、0 失败、268 忽略。原 31 项失败全部转为通过。以下为修复过程。
+
 2027-01-01 [512f203 冷轮](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53116341676/job/164481396896)中，最初 31 项已有 30 项通过。仅 ai_panel_actions_and_provider_view_are_renderable 仍因找不到旧版自动搜索复选框文案失败。已对齐测试文案，待 Windows 复测。
 
 2027-01-01 [缓存冷轮桌面测试](https://github.com/annwangahg-hub/OKSoundVault/actions/runs/53096570660/job/164419794400) 中，最初 31 个失败用例已有 26 个通过。表格第 10 阶段超时未再出现。剩余五项为列宽重置、参考试听、隐藏页拖入参考、紧凑详情裁剪和高缩放 AI 推荐词可达性。本次修改待复测。
